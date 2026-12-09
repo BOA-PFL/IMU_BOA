@@ -70,6 +70,222 @@ def delimitTrialIMU(SegSig):
     segidx = pts[:,0]
     return(segidx)
 
+def pairIMUfilesByTrial(entries, serials):
+    """
+    Group a folder's IMU files into trials, one entry per sensor.
+
+    A collection that instruments both feet writes one file per foot per
+    trial, and the two differ only in the serial block. A plain loop over the
+    folder treats them as unrelated files, which means the same run is
+    delimited twice - once per foot - and the two picks then disagree.
+
+    Files are grouped on the name with the serial block removed, NOT on the
+    recording timestamp. That distinction matters: in the alpine race
+    collection the timestamp in the file name is not the recording time
+    (files named 13 s apart hold raw clocks 800 s apart), though it does
+    agree within a pair.
+
+    Parameters
+    ----------
+    entries : list of str
+        File names, typically every low-g file in the folder.
+    serials : list of str
+        Sensor serials to look for, e.g. ['04241','04580']. The order given
+        here is the order each trial's files are returned in.
+
+    Returns
+    -------
+    trialStems : list of str
+        Trial names, sorted, with the serial block removed.
+    trialFiles : dict
+        Trial name -> list of [serial, fileName], ordered as `serials`. A
+        trial that is missing a sensor gets a shorter list rather than being
+        dropped, so a single-foot trial is still processed.
+
+    """
+    grouped = {}
+
+    for ii in range(len(entries)):
+        fName = entries[ii]
+
+        if '_TS-' not in fName:
+            print('No serial block in ' + fName + ', leaving it out')
+            continue
+
+        stem = fName.split('_TS-')[0]
+        tail = fName.split('_TS-')[1]
+        serial = tail.split('_')[0]
+
+        if serial not in serials:
+            print('Unexpected serial ' + serial + ' in ' + fName + ', leaving it out')
+            continue
+
+        if stem not in grouped:
+            grouped[stem] = {}
+        grouped[stem][serial] = fName
+
+    trialStems = sorted(grouped.keys())
+    trialFiles = {}
+
+    for ii in range(len(trialStems)):
+        stem = trialStems[ii]
+        ordered = []
+        for jj in range(len(serials)):
+            serial = serials[jj]
+            if serial in grouped[stem]:
+                ordered.append([serial, grouped[stem][serial]])
+        trialFiles[stem] = ordered
+
+    return([trialStems, trialFiles])
+
+def windowToIndices(rawTime, trialWindow):
+    """
+    Map a trial window given in absolute time onto one sensor's own samples.
+
+    The window is carried between feet as a TIME rather than as a pair of
+    sample indices, because indices are not interchangeable between two
+    sensors. Measured on the alpine race collection, 38 paired trials:
+
+      - the two sensors start within about 0.2 s of each other, not on the
+        same sample
+      - one trial was recorded at double the sample rate on the left foot,
+        where a shared index would be wrong by a factor of two
+      - but on the absolute clock the two feet line up to within 0.16 s on
+        every pair, by cross-correlation of the gyroscope activity envelope
+
+    So absolute time is the thing the two sensors agree about, and a sample
+    index is not.
+
+    Parameters
+    ----------
+    rawTime : numpy array (Nx1)
+        This sensor's raw timestamp column in microseconds, with no offset
+        removed. It must be the raw column, since the window is absolute.
+    trialWindow : list
+        [startTime, endTime] in absolute seconds.
+
+    Returns
+    -------
+    TS : int
+        First sample of the window for this sensor.
+    TE : int
+        Last sample of the window for this sensor.
+
+    """
+    timeSec = rawTime*(1e-6)
+
+    TS = int(np.searchsorted(timeSec, trialWindow[0]))
+    TE = int(np.searchsorted(timeSec, trialWindow[1]))
+
+    # Clipped rather than allowed to run off the end. The two sensors do not
+    # start or stop at the same instant, so a window picked on one foot can
+    # reach a little past the other foot's recording
+    clipped = 0
+    if TS < 0:
+        TS = 0
+        clipped = 1
+    if TE > len(timeSec):
+        TE = len(timeSec)
+        clipped = 1
+    if clipped == 1:
+        print('   trial window reached past this sensor, clipped to its recording')
+
+    if TE <= TS:
+        raise ValueError('The trial window does not overlap this sensor at '
+                         'all, so there is nothing to process. The two '
+                         'sensors are meant to record the same run: check '
+                         'that these two files really are the same trial.')
+
+    return([TS, TE])
+
+def sharedTrialWindow(FilePath, trialStem, segSig, segRawTime, legacyName = ''):
+    """
+    Choose a trial window once and reuse it for every sensor in the trial.
+
+    Both skis are instrumented and both record the same run, so the start and
+    end of the run belong to the TRIAL, not to a file. Delimiting per file
+    asks for the same run twice and the two answers then disagree: in the
+    alpine race collection the existing per-file picks differ by a median of
+    1.3 s at the start, which is roughly half a turn.
+
+    The window is stored as ABSOLUTE times rather than sample indices, so it
+    can be mapped onto a sensor that started at a different instant or ran at
+    a different sample rate. See windowToIndices for the measurements behind
+    that choice.
+
+    Parameters
+    ----------
+    FilePath : str
+        Folder holding the IMU files. The window is saved here so it travels
+        with the data rather than with the script.
+    trialStem : str
+        Trial name with the serial block removed, used as the save key.
+    segSig : numpy array (Nx1)
+        Signal plotted for the selection, from the sensor being delimited.
+    segRawTime : numpy array (Nx1)
+        That sensor's raw timestamp column in microseconds, used to turn the
+        chosen sample indices into absolute times.
+    legacyName : str, optional
+        File name of an older per-file window to convert instead of asking
+        again. This lets a folder that was already delimited file by file be
+        reused rather than re-picked by hand.
+
+    Returns
+    -------
+    trialWindow : list
+        [startTime, endTime] in absolute seconds.
+
+    """
+    savePath = FilePath + trialStem + '_TrialSeg.npy'
+    timeSec = segRawTime*(1e-6)
+
+    if os.path.exists(savePath) == True:
+        saved = np.load(savePath, allow_pickle = True)
+        trialWindow = [float(saved[0]), float(saved[1])]
+        return(trialWindow)
+
+    # An older run delimited each file separately. That pick is still a valid
+    # window, so it is converted rather than thrown away and asked for again
+    legacyPath = FilePath + legacyName + 'TrialSeg.npy'
+    if legacyName != '' and os.path.exists(legacyPath) == True:
+        legacy = np.load(legacyPath, allow_pickle = True)
+        startIdx = int(legacy[0])
+        endIdx = int(legacy[1])
+
+        if startIdx < 0:
+            startIdx = 0
+        if endIdx > len(timeSec) - 1:
+            endIdx = len(timeSec) - 1
+
+        trialWindow = [timeSec[startIdx], timeSec[endIdx]]
+        np.save(savePath, np.array(trialWindow))
+        print('   trial window carried over from the existing per-file pick')
+        return(trialWindow)
+
+    segidx = delimitTrialIMU(segSig)
+
+    # delimitTrialIMU times out after 40 s. A partial selection must not be
+    # saved: the window is written once and then loaded silently on every
+    # later run, so a window nobody chose would quietly crop every trial
+    # afterwards. Same reasoning as askDataCheck returning None
+    if len(segidx) < 2:
+        raise RuntimeError('The trial window was not selected for ' + trialStem +
+                           ', so nothing has been saved. The selection times '
+                           'out after 40 s: run again and click the start and '
+                           'the end of the run.')
+
+    startIdx = int(segidx[0])
+    endIdx = int(segidx[1])
+
+    if startIdx < 0:
+        startIdx = 0
+    if endIdx > len(timeSec) - 1:
+        endIdx = len(timeSec) - 1
+
+    trialWindow = [timeSec[startIdx], timeSec[endIdx]]
+    np.save(savePath, np.array(trialWindow))
+    return(trialWindow)
+
 def selectStudyFoot(FilePath):
     """
     Ask once which foot the IMU was worn on, and remember it for the study.
