@@ -27,6 +27,9 @@ oPath = 'Z:/Testing Segments/SnowSports/Snowboard/2026_Mechanistic_SnowboardWrap
 # Obtain IMU signals
 fPath = oPath + 'IMU/'
 
+# Binding angles and riding stance.
+qualFile = oPath + '2026_Mechanistic_SnowboardWrapMechII_K2.xlsx'
+
 # Sensors. The board is what this script is about: the loop walks the BOARD
 # files, and every trial needs one. The boot is optional - a trial with no
 # boot file still yields the board metrics, and only the boot ones are left
@@ -36,6 +39,17 @@ BOOTno = '04241'
 
 Lentries_board = [fName for fName in os.listdir(fPath) if fName.endswith('lowg.csv') and fName.count(BOARDno)]
 Lentries_boot = [fName for fName in os.listdir(fPath) if fName.endswith('lowg.csv') and fName.count(BOOTno)]
+
+# Debugging variables
+save_on = 0
+
+# 0 = no data check, nothing is asked or recorded
+# 1 = ask only about trials with no recorded decision (the normal setting)
+# 2 = re-review EVERY trial, including ones previously rejected. Use after
+#     changing processing, when earlier decisions may no longer hold. This
+#     mode is good for reruning files with a different threshold or examining
+#     files after a different filter has been applied.
+data_check = 1
 
 # The boot file belonging to each trial, keyed on the file name with the
 # serial block removed. Built once up front, and keyed rather than indexed:
@@ -71,18 +85,6 @@ if withBoot < len(Lentries_board):
 scriptName = 'Snowboard_IMU'
 decisions = loadProcessingDecisions(fPath, scriptName)
 
-# Subject names that are spelled differently in the file names and in the
-# binding workbook. Written out one by one rather than matched loosely: a
-# near-miss here silently rotates the board by another rider's binding angle
-nameFixes = {}
-nameFixes['BrendanPinhiero'] = 'BrendanPinheiro'
-nameFixes['xanderricker'] = 'AlexanderRicker'
-
-# Binding angles and riding stance. Named per collection - QualData.xlsx in
-# the 2024 study, the collection's own workbook in 2026 - so it is set here
-# rather than guessed from the folder
-qualFile = oPath + '2026_Mechanistic_SnowboardWrapMechII_K2.xlsx'
-
 if os.path.exists(qualFile) == False:
     raise FileNotFoundError('The binding workbook is not here: ' + qualFile +
                             '. It holds FrontBindingAngle and RidingDirection, '
@@ -97,17 +99,6 @@ bindingDat['Subject'] = bindingDat['Subject'].str.replace(' ', '')
 # Global variables
 # Filtering
 gyr_cut = 1
-
-# Debugging variables
-save_on = 0
-
-# 0 = no data check, nothing is asked or recorded
-# 1 = ask only about trials with no recorded decision (the normal setting)
-# 2 = re-review EVERY trial, including ones previously rejected. Use after
-#     changing processing, when earlier decisions may no longer hold. This
-#     mode is good for reruning files with a different threshold or examining
-#     files after a different filter has been applied.
-data_check = 1
 
 # Functions
 def findEdgeAng_gyr(gyr_roll,t,turn_idx):
@@ -195,9 +186,6 @@ for ii in range(len(Lentries_board)):
     # do not. The layout is read from the field count rather than assumed
     nameParts = trialStem.split(sep = "-")
     tmpsName = nameParts[1]
-
-    if tmpsName in nameFixes:
-        tmpsName = nameFixes[tmpsName]
 
     if len(nameParts) == 5:
         tmpDir = nameParts[2] # Regular or Goofy
@@ -327,7 +315,7 @@ for ii in range(len(Lentries_board)):
         igyr_boot = filtIMUsig(igyr_boot, gyr_cut, IMUtime_boot)
 
         # Note: This assumes that the IMU is placed on the leading/front boot
-        if tmpDir == 'Goofy': # Note: if the IMU is place on the back boot, this will need to be changed to regular
+        if tmpDir == 'Regular': # Note: if the IMU is place on the back boot, this will need to be changed to goofy
             igyr_boot = -igyr_boot
 
         # Put the boot onto the BOARD's sample times. Up to here the two are
@@ -501,7 +489,6 @@ for ii in range(len(Lentries_board)):
 # Save the outcome metrics
 outcomes = pd.DataFrame({'Subject':list(sName),'Config':list(cName),'Order':list(TrialNo), 'TurnTime':list(TurnTime),
                          'BoardAngle_ToeTurns':list(boardAng_toe), 'BoardAngle_HeelTurns':list(boardAng_heel), 
-                         # 'ShankAngle_ToeTurns':list(shankAng_toe), 'ShankAngle_HeelTurns':list(shankAng_heel), 
                          'BootFlex':list(boot_flex)})  
 
 

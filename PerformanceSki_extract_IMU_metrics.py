@@ -18,8 +18,8 @@ import os
 import addcopyfighandler
 from tkinter import messagebox
 
-from IMUFunctions import filtIMUsig, askDataCheck, loadProcessingDecisions, saveProcessingDecision
-from IMUFunctions import pairIMUfilesByTrial, windowToIndices, sharedTrialWindow
+from IMUFunctions import (filtIMUsig, askDataCheck, loadProcessingDecisions, saveProcessingDecision, 
+                          pairIMUfilesByTrial, windowToIndices, sharedTrialWindow)
 
 # Obtain IMU signals
 fPath = 'Z:/Testing Segments/SnowSports/Ski/2025/2025_Mech_AlpineRace/IMU/'
