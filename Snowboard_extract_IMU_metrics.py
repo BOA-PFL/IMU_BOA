@@ -355,7 +355,7 @@ for ii in range(len(trialStems)):
                 ipeaks_up.append(ipeaks[kk+1])
                 kk = kk+2
 
-    ipeaks_up = np.array(ipeaks_up)
+    ipeaks_up = np.array(ipeaks_up, dtype = int)
 
     # Visualize the peak detection
     answer = True # Defaulting to true: in case data_check is 0
@@ -376,12 +376,12 @@ for ii in range(len(trialStems)):
         plt.subplot(1,2,2)
         plt.plot(igyr_det)
 
-        # BOTH sets of turns are drawn, because they are not the same set and
-        # the metrics below are computed from ipeaks. Showing only ipeaks_up
-        # meant the reviewer was approving turns the outcomes never used
-        plt.plot(ipeaks,igyr_det[ipeaks],'bs', label = 'ipeaks (used for metrics)')
+        # BOTH sets are drawn: the raw detections faintly, and on top of them
+        # the double-peak filtered turns the outcomes are actually computed
+        # from. Showing only one of them hides what the filter is doing
+        plt.plot(ipeaks,igyr_det[ipeaks],'x', color = '0.7', label = 'raw detections')
         if len(ipeaks_up) > 0:
-            plt.plot(ipeaks_up,igyr_det[ipeaks_up],'r.', label = 'ipeaks_up (double-peak filtered)')
+            plt.plot(ipeaks_up,igyr_det[ipeaks_up],'bs', label = 'turns used for metrics')
         plt.legend(fontsize = 8)
         plt.title('Turn ID Check')
         plt.tight_layout()
@@ -420,13 +420,13 @@ for ii in range(len(trialStems)):
         print('   Estimating point estimates')
         #______________________________________________________________________
         # Find the edge angles from the gyroscope
-        tmp_boardheel, tmp_boardtoe = findEdgeAng_gyr(igyr_board[:,1],IMUtime_board,ipeaks)
+        tmp_boardheel, tmp_boardtoe = findEdgeAng_gyr(igyr_board[:,1],IMUtime_board,ipeaks_up)
         boardAng_toe.extend(tmp_boardtoe)
         boardAng_heel.extend(tmp_boardheel)
         frontAng = bindingDat[bindingDat.Subject == tmpsName].reset_index()['FrontBindingAngle'][0] * np.pi/180 # convert to radians
 
-        for jj in range(len(ipeaks)-1):
-            igyr_boardTrim = igyr_board[ipeaks[jj]:ipeaks[jj+1], :]
+        for jj in range(len(ipeaks_up)-1):
+            igyr_boardTrim = igyr_board[ipeaks_up[jj]:ipeaks_up[jj+1], :]
 
             # Rotate the Board to the angle of the boot
             # Note: positive rotation for goofy, negative for regular
@@ -437,8 +437,8 @@ for ii in range(len(trialStems)):
 
             igyr_boardRot = (rotZ @ igyr_boardTrim.T).T
 
-            tmp_boardang=cumulative_trapezoid(igyr_boardRot[:, 1], IMUtime_board[ipeaks[jj]:ipeaks[jj+1]], initial = 0, axis = 0)
-            tmp_bootang =cumulative_trapezoid(igyr_boot[ipeaks[jj]:ipeaks[jj+1], 2], IMUtime_boot[ipeaks[jj]:ipeaks[jj+1]], initial = 0, axis = 0)
+            tmp_boardang=cumulative_trapezoid(igyr_boardRot[:, 1], IMUtime_board[ipeaks_up[jj]:ipeaks_up[jj+1]], initial = 0, axis = 0)
+            tmp_bootang =cumulative_trapezoid(igyr_boot[ipeaks_up[jj]:ipeaks_up[jj+1], 2], IMUtime_boot[ipeaks_up[jj]:ipeaks_up[jj+1]], initial = 0, axis = 0)
 
             # Remove drift
             slope_board = tmp_boardang[-1]/(len(tmp_boardang)-1)
@@ -458,7 +458,7 @@ for ii in range(len(trialStems)):
             # shankAng_toe =
             # shankAng_heel =
 
-            TurnTime.append(IMUtime_board[ipeaks[jj+1]]-IMUtime_board[ipeaks[jj]])
+            TurnTime.append(IMUtime_board[ipeaks_up[jj+1]]-IMUtime_board[ipeaks_up[jj]])
 
 
         # Appending names
