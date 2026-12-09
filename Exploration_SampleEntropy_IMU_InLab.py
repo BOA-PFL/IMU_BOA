@@ -645,6 +645,14 @@ badFileList = []
 
 for ii, fName in enumerate(Lentries_foot):
     
+    # Clear the previous trial's cyclic detections. They are assigned
+    # inside conditionals, so a trial that skips a detection would keep
+    # the last trial's events and be processed against them silently.
+    HS = []
+    MS = []
+    GS = []
+    HS_t = []
+
     try:
         #ii = 6
         #fName = Lentries_foot[ii]

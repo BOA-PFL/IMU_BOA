@@ -18,7 +18,7 @@ import os
 import addcopyfighandler
 from tkinter import messagebox
 
-from IMUFunctions import delimitTrialIMU, filtIMUsig
+from IMUFunctions import delimitTrialIMU, filtIMUsig, askDataCheck, loadProcessingDecisions, saveProcessingDecision
 
 # Obtain IMU signals
 fPath = 'Z:/Testing Segments/Snow Performance/2025_Mech_AlpineRace/IMU/'
@@ -28,8 +28,21 @@ fPath = 'Z:/Testing Segments/Snow Performance/2025_Mech_AlpineRace/IMU/'
 gyr_cut = 6
 
 # Debugging variables
-debug = 0
 save_on = 0
+
+# 0 = no data check, nothing is asked or recorded
+# 1 = ask only about trials with no recorded decision (the normal setting)
+# 2 = re-review EVERY trial, including ones previously rejected. Use after
+#     changing processing, when earlier decisions may no longer hold. This
+#     mode is good for reruning files with a different threshold or examining
+#     files after a different filter has been applied.
+data_check = 1
+
+# Data-quality decisions recorded by previous runs. Loading these is what
+# stops a trial being judged twice. Named per script: one data folder is often
+# read by several scripts, and they do not judge the same thing
+scriptName = 'Ski_IMU'
+decisions = loadProcessingDecisions(fPath, scriptName)
 
 RIMUno = '04580'
 
@@ -96,8 +109,6 @@ def findEdgeAng_gyr(gyr_roll,t,turn_idx):
     return(edgeang_dwn,edgeang_up,rate_edgeang_dwn,timePeak)
 
 
-badFileList = []
-
 # Variables for first time trial segmentation
 st_idx = []
 en_idx = []
@@ -123,6 +134,18 @@ Lentries = [fName for fName in os.listdir(fPath) if fName.endswith('lowg.csv')]
 for ii in range(len(Lentries)):
     # Grab the .csv files
     print(Lentries[ii])
+    # Clear the previous trial's cyclic detections. They are assigned
+    # inside conditionals, so a trial that skips a detection would keep
+    # the last trial's events and be processed against them silently.
+    ipeaks = []
+
+    # A trial rejected in a previous run is skipped even if someone has moved
+    # its files back into the main folder: the decision governs, not the folder
+    priorDecision = decisions.get(Lentries[ii], '')
+    if priorDecision == 'bad' and data_check != 2:
+        print('Previously excluded, skipping: ' + Lentries[ii])
+        continue
+
     # Extract trial information
     tmpsName = Lentries[ii].split(sep = "-")[1]
     tmpConfig = Lentries[ii].split(sep = "-")[2]
@@ -163,17 +186,47 @@ for ii in range(len(Lentries)):
     # Turn segmentation: Find when the turn is happening
     ipeaks,_ = sig.find_peaks(igyr_det, height = 15, distance = 300)
     # Visualize the peak detection
-    answer = True # Defaulting to true: In case "debug" is not used
-    if debug == 1:
-        plt.figure()
+    answer = True # Defaulting to true: in case data_check is 0
+
+    if priorDecision == 'good' and data_check == 1:
+        print('Previously accepted, not asking again: ' + Lentries[ii])
+    elif data_check >= 1:
+        # Numbered and cleared, so each trial reuses this window rather than
+        # opening a new one. A bare plt.figure() opened a fresh window every
+        # trial and nothing ever closed them
+        plt.figure(101)
+        plt.clf()
         plt.plot(igyr_det)
-        plt.plot(ipeaks,igyr_det[ipeaks],'bs')
-        answer = messagebox.askyesno("Question","Is data clean?")
+        plt.plot(ipeaks,igyr_det[ipeaks],'bs', label = 'Turn detected')
+        plt.ylabel('Turn detection signal [deg/s]')
+        plt.xlabel('Frame')
+        plt.title(Lentries[ii])
+        plt.legend(fontsize = 8)
+        plt.tight_layout()
+
+        # Drawn before the dialog opens, so the window is not blank behind
+        # the question
+        plt.show(block = False)
+        plt.pause(0.1)
+
+        answer = askDataCheck()
+
+        # Record the decision straight away, inside the loop, so a run
+        # that fails later keeps every decision made so far. Nothing is
+        # moved: the low-g and high-g files both stay put, and this record
+        # is what keeps the trial out of the next run
+        if answer is not None and (priorDecision == '' or data_check == 2):
+            if answer == False:
+                print('Adding file to bad file list')
+                saveProcessingDecision(fPath, scriptName, Lentries[ii], 'bad',
+                                       Subject=tmpsName, Config=tmpConfig,
+                                       reason='rejected at the turn detection check')
+            else:
+                saveProcessingDecision(fPath, scriptName, Lentries[ii], 'good',
+                                       Subject=tmpsName, Config=tmpConfig)
+
         plt.close('all')
-        if answer == False:
-            print('Adding file to bad file list')
-            badFileList.append(Lentries[ii])
-    
+
     if answer == True:
         print('Estimating point estimates')
         #______________________________________________________________________

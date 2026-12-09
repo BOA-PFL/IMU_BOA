@@ -107,6 +107,12 @@ print('This script assumes that the IMU is placed on the leading/front boot')
 
 for ii in range(len(Lentries_board)):
     print(Lentries_board[ii])
+    # Clear the previous trial's cyclic detections. They are assigned
+    # inside conditionals, so a trial that skips a detection would keep
+    # the last trial's events and be processed against them silently.
+    ipeaks = []
+    ipeaks_up = []
+
     # Extract trial information 
     tmpsName = Lentries_board[ii].split(sep = "-")[1]
     tmpDir = Lentries_board[ii].split(sep = '-')[2] # Regular or Goofy

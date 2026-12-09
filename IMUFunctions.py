@@ -7,6 +7,8 @@ are used across multiple IMU processing scripts.
 """
 
 import os
+from datetime import datetime
+import pandas as pd
 import numpy as np
 from numpy import cos, sin, arctan2
 import scipy
@@ -104,20 +106,24 @@ def selectStudyFoot(FilePath):
         print('Study foot: %s (from StudyFoot.npy)' % Foot)
         return(Foot)
 
-    # Imported here rather than at the top of the module: IMUFunctions is
-    # imported by scripts that may run without a display, and a missing tk
-    # should not stop them loading.
-    import tkinter as tk
-    from tkinter import messagebox
+    # askDataCheck rather than messagebox.askyesno. askyesno returns False
+    # when its window is destroyed as well as when No is pressed, and the
+    # answer here is saved immediately and never asked again - so an
+    # interrupted question used to fix the study foot as Right, silently
+    # and permanently. See the askDataCheck docstring.
+    isLeft = askDataCheck('Which foot was the IMU worn on for this study?'
+                          '\n\nYes  =  LEFT foot'
+                          '\nNo   =  RIGHT foot',
+                          title='Study foot')
 
-    root = tk.Tk()
-    root.withdraw()
-    root.attributes('-topmost', True)
-    isLeft = messagebox.askyesno('Study foot',
-                                 'Which foot was the IMU worn on for this study?'
-                                 '\n\nYes  =  LEFT foot'
-                                 '\nNo   =  RIGHT foot')
-    root.destroy()
+    # No default is safe. The foot sets the sign of the inversion/eversion
+    # gyroscope, so a wrong answer does not fail loudly, it just mirrors a
+    # channel for every trial in the study
+    if isLeft is None:
+        raise RuntimeError('The study foot was not chosen, so nothing has '
+                           'been saved. Run again and answer the question: '
+                           'it sets the sign of the inversion/eversion '
+                           'gyroscope for every trial and must not be guessed.')
 
     if isLeft == True:
         Foot = 'Left'
@@ -384,10 +390,50 @@ def estIMU_FC_MS_walking(acc, gyr, t,
         window overlaps the next stride at very fast cadences.
     post_gyro_int_thresh : float, optional
         Maximum integrated gyro norm (degrees = total angular displacement)
-        in post_gyro_int_win to confirm stance. Default 50 deg. Derived from
-        manual labelling of true vs spurious contacts across slopes −15° to
-        +15° and speeds 0.6–1.6 m/s; good contacts accumulated < 35°,
-        spurious contacts accumulated > 43°, giving a clean separation.
+        in post_gyro_int_win to confirm stance. **Default 50 deg. This
+        number depends on the protocol - set it per study, do not assume
+        the default suits yours. Two collections have been measured against
+        insoles and they disagree.**
+
+        The original 50 deg came from manual labelling on a TREADMILL across
+        slopes −15° to +15° and speeds 0.6–1.6 m/s, where good contacts
+        accumulated < 35° and spurious ones > 43° — a clean separation. That
+        separation does not survive a real trail descent: a foot still
+        rotating when the window opens integrates past 50°, and a genuine
+        contact is discarded.
+
+        TrekInField, 2026, trekking boots on sustained trail descents:
+        90° beat 50° on 7 subjects × 2 feet against XSENSOR insoles,
+        improving downhill wide recall on 13 of 14 feet (mean +2.5 pp) with
+        precision flat (+0.06 pp) and uphill flat (+0.14 pp). All four of
+        the originally validated subjects improved, so on that protocol 50°
+        was discarding real contacts for everybody. See the TrekInField
+        ProjectReferenceDocument §6.5.
+
+        WorkwearInternalPanelsI, 2025, work boots on the trail course:
+        90° was clearly WORSE. Over 27 trials and 9 subjects against the
+        insoles, recall fell 7.5 pp (72.8 to 65.3) and precision fell
+        11.7 pp (76.2 to 64.5); recall dropped on 19 of 27 trials and
+        precision on all 9 subjects. The damage was largest on the trials
+        where 50° was already working best - of the 9 trials with 50°
+        precision at or above 85%, raising the gate cost 10.4 pp of recall
+        and 12.6 pp of precision - so it is not an artefact of trials the
+        detector was failing anyway.
+
+        Read the two together: the gate decides how much the foot may still
+        be rotating and still count as landed, so it tracks how much real
+        rotation the terrain produces. A sustained descent needs the wider
+        gate; a flatter mixed course does not, and there the width only
+        admits noise. Set it from evidence for the collection in hand.
+
+        Do not raise it above about 120° under any protocol. Uphill
+        precision degrades there, and by 160° downhill collapses.
+
+        Note the gate is not purely additive, because min_gap imposes a
+        refractory period: admitting an earlier candidate can suppress the
+        one after it. On the 2025 Danner walking collection, raising 50 to
+        90 admitted 94 new contacts and dropped 51 old ones, for a net 43.
+
         **Tuning knob** — increase if contacts are missed at higher speeds.
     az_peak_win : float, optional
         Half-width (s) of the window around the confirmed candidate within
@@ -681,3 +727,220 @@ def computeRunSpeedIMU(acc, gyr, HS, MS, GS, t):
         run_speed.append(np.linalg.norm(IMU_SL)/(time_stride[-1]-time_stride[0]))
 
     return run_speed
+
+
+#______________________________________________________________________________
+# Processing-decision helpers.
+# Note: these three functions are kept byte-identical to the copies in the
+# other BOA-PFL repos:
+#     XSENSOR/XSENSORFunctions.py
+#     TreadmillCodeBOA/Python/TreadmillFunctions.py
+#     OvergroundLabCode/Python/OvergroundFunctions.py
+# There is no shared package across these repos, so if you change one,
+# change the others in the same commit. Verified identical 2026-12-09:
+# loadProcessingDecisions 2544 chars, saveProcessingDecision 1831,
+# askDataCheck 2581.
+
+
+def loadProcessingDecisions(fPath, scriptName):
+    """
+    Load the data-quality decisions recorded by previous runs of this script.
+
+    Decisions live in 0_ProcessingDecisions_<scriptName>.csv beside the data.
+    The name carries the script because one data folder is often read by
+    several scripts, and they do not judge the same thing - a trial that is
+    unusable for one analysis can be perfectly good for another. A shared file
+    would let one script's rejection silently govern the rest.
+
+    The file is append-only: correcting a decision means adding a later row for
+    the same file rather than editing the original, so the record of what was
+    judged and when is preserved. The most recent row for a file is the one
+    that counts.
+
+    Reading these back is what stops a trial being judged a second time. A file
+    already marked good is processed without the dialog box appearing again.
+
+    Rejected files are left where they are. Nothing is moved out of the folder,
+    so a rejected trial can still be opened and looked at; it is this record,
+    not the folder, that decides what gets processed.
+
+    Parameters
+    ----------
+    fPath : str
+        Path to the folder holding the data and the decision file
+    scriptName : str
+        Short name of the calling script, set as a constant at the top of it
+
+    Returns
+    -------
+    decisions : dict
+        File name -> 'good' or 'bad'. Empty if nothing has been decided yet.
+
+    """
+    decisionFile = fPath + '0_ProcessingDecisions_' + scriptName + '.csv'
+    if os.path.exists(decisionFile) == False:
+        return {}
+
+    dat = pd.read_csv(decisionFile)
+
+    # The latest row for a file wins. Sort on the parsed timestamp, not on the
+    # raw text: opening this file in Excel to correct a decision rewrites every
+    # timestamp into the local format, and sorting those as text puts 9:52
+    # after 10:15 because the hour has no leading zero. A row whose timestamp
+    # will not parse at all is taken as the newest, since that is almost always
+    # someone having typed a correction in by hand.
+    stamps = pd.to_datetime(dat['Timestamp'], errors='coerce', format='mixed')
+    dat['SortStamp'] = stamps
+    dat_sorted = dat.sort_values('SortStamp', kind='stable', na_position='last')
+    latest = dat_sorted.drop_duplicates(subset='FileName', keep='last')
+
+    # Preallocate
+    decisions = {}
+    for ii in range(len(latest)):
+        fName = latest['FileName'].iloc[ii]
+        decisions[fName] = latest['Decision'].iloc[ii]
+
+    return decisions
+
+def saveProcessingDecision(fPath, scriptName, fName, decision, Subject='', Config='', reason=''):
+    """
+    Append one data-quality decision to this script's decision file.
+
+    Call this inside the processing loop, immediately after the decision is
+    made, so that a run which fails part way through still keeps every decision
+    taken up to that point.
+
+    Note: this appends on purpose, and is the one place in these scripts where
+    appending is correct. The file is a decision history that must never be
+    overwritten. Data outputs are a different matter - those are written fresh
+    each run, because appending to them produces duplicate rows.
+
+    Parameters
+    ----------
+    fPath : str
+        Path to the folder holding the data
+    scriptName : str
+        Short name of the calling script, matching loadProcessingDecisions
+    fName : str
+        Name of the file the decision applies to. For IMU trials this is the
+        low-g file, since that is what the processing loops index through.
+    decision : str
+        'good' or 'bad'
+    Subject : str
+        Subject name, for reading the file by eye
+    Config : str
+        Configuration, for reading the file by eye
+    reason : str
+        Free text. Worth filling in when a trial is rejected.
+
+    Returns
+    -------
+    None
+
+    """
+    decisionFile = fPath + '0_ProcessingDecisions_' + scriptName + '.csv'
+    stamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+
+    row = pd.DataFrame({'Timestamp':[stamp], 'FileName':[fName],
+                        'Subject':[Subject], 'Config':[Config],
+                        'Decision':[decision], 'Reason':[reason]})
+
+    # Only write the header when the file is being created
+    writeHeader = os.path.exists(decisionFile) == False
+    row.to_csv(decisionFile, mode='a', header=writeHeader, index=False)
+
+
+def askDataCheck(question='Is data clean?', title='Data check'):
+    """
+    Ask whether a trial's data is clean, telling a real answer apart from an
+    interrupted one.
+
+    messagebox.askyesno cannot do this. It returns False both when the
+    reviewer presses No and when the dialog is destroyed without being
+    answered - restarting the kernel part way through a data check, for
+    instance - so an interruption was recorded as a rejection and the trial
+    stayed excluded on every later run. askyesnocancel is no help: it returns
+    False on destroy as well, not None (measured 2026-12-09).
+
+    So the dialog is built here rather than taken from messagebox. The result
+    is set only inside a button callback, which means anything else that ends
+    the dialog - the window's X, a kernel restart, the process dying - leaves
+    it unset, and the caller is told that nothing was decided.
+
+    Parameters
+    ----------
+    question : str
+        The question to put to the reviewer.
+        Ex: 'Is data clean?'
+    title : str
+        Title for the dialog window.
+        Ex: 'Data check'
+
+    Returns
+    -------
+    answer : bool or None
+        True if the reviewer accepted the trial, False if they rejected it,
+        None if the question was never answered. NEVER record a decision when
+        it is None. Tests of the form `answer == True` and `answer == False`
+        are both False for None, so an unanswered trial falls through to the
+        next run untouched.
+
+    """
+    # Imported here rather than at the top of the module: these function
+    # files are imported by scripts that may run without a display, and a
+    # missing tk should not stop them loading.
+    import tkinter as tk
+
+    # The answer lives in a container rather than a plain name so the button
+    # callbacks can set it. Its ABSENCE is the signal that nothing was
+    # decided, which is why nothing pre-seeds it with a default
+    holder = {}
+
+    root = tk.Tk()
+    root.title(title)
+    root.resizable(False, False)
+    root.attributes('-topmost', True)
+
+    def pressedYes():
+        """Yes: the reviewer accepts the trial."""
+        holder['answer'] = True
+        root.quit()
+
+    def pressedNo():
+        """No: the reviewer rejects the trial."""
+        holder['answer'] = False
+        root.quit()
+
+    # Closing the window is deliberately NOT an answer. This handler leaves
+    # holder alone, so the caller gets None and records nothing
+    root.protocol('WM_DELETE_WINDOW', root.quit)
+
+    prompt = tk.Label(root, text=question, padx=30, pady=20)
+    prompt.pack()
+
+    buttonRow = tk.Frame(root)
+    buttonRow.pack(pady=(0, 15))
+
+    yesButton = tk.Button(buttonRow, text='Yes', width=10, command=pressedYes)
+    yesButton.pack(side='left', padx=10)
+
+    noButton = tk.Button(buttonRow, text='No', width=10, command=pressedNo)
+    noButton.pack(side='left', padx=10)
+
+    root.lift()
+    root.mainloop()
+
+    # mainloop has returned, either from a button or because the window went
+    # away. quit only leaves the loop, so the window is destroyed here. It may
+    # already be gone, which is not an error worth stopping the run for
+    try:
+        root.destroy()
+    except Exception:
+        pass
+
+    answer = holder.get('answer', None)
+
+    if answer is None:
+        print('Data check was not answered - no decision recorded')
+
+    return answer

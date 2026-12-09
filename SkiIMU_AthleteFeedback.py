@@ -84,6 +84,11 @@ Lentries = [fName for fName in filename if fName.endswith('lowg.csv')]
 
 for ii in range(0,len(Lentries)):
     # Grab the .csv files
+    # Clear the previous trial's cyclic detections. They are assigned
+    # inside conditionals, so a trial that skips a detection would keep
+    # the last trial's events and be processed against them silently.
+    ipeaks = []
+
     tmpFile = Lentries[ii].split(sep = "/")[-1]
     print(tmpFile)
     Ldf = pd.read_csv(Lentries[ii],sep=',', header = 0)
