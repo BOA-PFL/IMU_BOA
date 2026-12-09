@@ -286,6 +286,185 @@ def sharedTrialWindow(FilePath, trialStem, segSig, segRawTime, legacyName = ''):
     np.save(savePath, np.array(trialWindow))
     return(trialWindow)
 
+def resampleToReference(refTime, sigTime, sigDat):
+    """
+    Put one sensor's signal onto another sensor's sample times.
+
+    Two sensors recording the same trial are not switched on at the same
+    instant - one is usually started after the other - and they need not run
+    at the same sample rate. Sample jj therefore means a different moment in
+    each file, and an index found on one sensor cannot be used to read the
+    other. This resamples the second sensor onto the first sensor's times, so
+    that afterwards one index and one time vector describe both.
+
+    Both time vectors must be referenced to the SAME origin. Re-zeroing each
+    sensor on its own first sample destroys exactly the information this
+    needs: it makes two recordings that began seconds apart both start at
+    zero, and they then look simultaneous when they are not.
+
+    Reference times outside the other sensor's recording are filled with NaN
+    rather than held at the nearest sample. Holding invents a flat piece of
+    signal for a time the sensor was not recording, and that invented piece
+    integrates into a believable angle.
+
+    Parameters
+    ----------
+    refTime : numpy array (Nx1)
+        Sample times of the sensor being kept, in seconds on the common clock
+    sigTime : numpy array (Mx1)
+        Sample times of the signal being resampled, on that same clock
+    sigDat : numpy array (Mx1) or (MxK)
+        The signal to resample
+
+    Returns
+    -------
+    sigOut : numpy array (Nx1) or (NxK)
+        sigDat on refTime, NaN wherever sigTime does not reach
+    nGap : int
+        How many reference samples have no coverage, i.e. how many are NaN
+
+    """
+    sigDat = np.array(sigDat)
+    oneColumn = 0
+
+    if sigDat.ndim == 1:
+        sigDat = sigDat[:,np.newaxis]
+        oneColumn = 1
+
+    nCols = sigDat.shape[1]
+    sigOut = np.zeros([len(refTime), nCols])
+
+    for jj in range(nCols):
+        sigOut[:,jj] = np.interp(refTime, sigTime, sigDat[:,jj])
+
+    # np.interp holds the end value beyond the ends of sigTime, so the
+    # uncovered samples are marked here rather than left looking real
+    beforeStart = refTime < sigTime[0]
+    afterEnd = refTime > sigTime[-1]
+    noCoverage = beforeStart | afterEnd
+    sigOut[noCoverage,:] = np.nan
+    nGap = int(np.sum(noCoverage))
+
+    if oneColumn == 1:
+        sigOut = sigOut[:,0]
+
+    return([sigOut, nGap])
+
+def envelopeLag(rawTimeA, gyrA, rawTimeB, gyrB, smoothSec = 5, maxLagSec = 10):
+    """
+    Measure how far apart two sensors' activity sits on the common clock.
+
+    This is a CHECK and not a correction: it says whether two files really do
+    describe the same instants once their absolute timestamps are used.
+    Nothing is shifted by what it returns.
+
+    The ACTIVITY ENVELOPE is correlated rather than the angular velocity
+    itself. A turning signal is periodic, so it matches itself at every turn
+    period and the best-matching shift can sit a whole turn away from the
+    truth: on the alpine race collection the raw roll rate gave lags of 1.25
+    to 1.37 s whose sign flipped from trial to trial, which is half a turn
+    period and not a clock offset. The envelope of a whole recording rises
+    once when the rider sets off and falls once when they stop, so it has a
+    single unambiguous match.
+
+    Parameters
+    ----------
+    rawTimeA : numpy array (Nx1)
+        Raw timestamp column of the first sensor, in microseconds
+    gyrA : numpy array (Nx3)
+        That sensor's gyroscope. Pass the WHOLE recording rather than the
+        trial window: the still time before and after the run is what makes
+        the envelope unambiguous
+    rawTimeB : numpy array (Mx1)
+        Raw timestamp column of the second sensor, in microseconds
+    gyrB : numpy array (Mx3)
+        The second sensor's gyroscope, whole recording
+    smoothSec : float, optional
+        Width of the moving average that forms the envelope
+    maxLagSec : float, optional
+        Largest lag considered, in seconds
+
+    Returns
+    -------
+    lagSec : float
+        Seconds by which A's activity falls after B's. NaN when the two
+        recordings do not overlap enough to answer
+
+    """
+    timeA = rawTimeA*(1e-6)
+    timeB = rawTimeB*(1e-6)
+
+    magA = np.sqrt(np.sum(np.array(gyrA)**2, axis = 1))
+    magB = np.sqrt(np.sum(np.array(gyrB)**2, axis = 1))
+
+    # Both are put on one evenly spaced grid covering the time they share. The
+    # grid is in absolute seconds, so the two sensors' own sample rates and
+    # start instants stop mattering here. It is deliberately coarse: the
+    # envelope has already been smoothed over seconds, so there is nothing
+    # finer than that left in it to resolve
+    gridStep = 0.05
+    t0 = max(timeA[0], timeB[0])
+    t1 = min(timeA[-1], timeB[-1])
+    overlapSec = t1 - t0
+
+    if overlapSec < 2*smoothSec:
+        print('   the two recordings overlap by only ' + str(round(overlapSec,1)) +
+              ' s, too little to check the alignment')
+        return(np.nan)
+
+    grid = np.arange(t0, t1, gridStep)
+    envA = np.interp(grid, timeA, magA)
+    envB = np.interp(grid, timeB, magB)
+
+    nSmooth = int(smoothSec/gridStep)
+    kernel = np.ones(nSmooth)/nSmooth
+    envA = np.convolve(envA, kernel, mode = 'same')
+    envB = np.convolve(envB, kernel, mode = 'same')
+
+    # The moving average runs off the ends of the signal and averages against
+    # nothing there, so those samples are dropped rather than compared
+    edge = int(nSmooth/2)
+    envA = envA[edge:len(envA)-edge]
+    envB = envB[edge:len(envB)-edge]
+
+    maxLagSamples = int(maxLagSec/gridStep)
+    quarterGrid = int(len(envA)/4)
+
+    if maxLagSamples > quarterGrid:
+        maxLagSamples = quarterGrid
+
+    # Scored lag by lag over the samples the two actually share at that lag,
+    # rather than with a single correlation of the whole signals. A plain
+    # correlation pads the ends with zeros, so a large lag is scored on less
+    # signal than a small one and the best match is dragged towards zero: on a
+    # test pair shifted by a known 3.00 s, that bias returned 1.29 s
+    lagList = range(-maxLagSamples, maxLagSamples+1)
+    scores = np.zeros(len(lagList))
+
+    for jj in range(len(lagList)):
+        shift = lagList[jj]
+
+        if shift >= 0:
+            segA = envA[shift:]
+            segB = envB[:len(envB)-shift]
+        else:
+            segA = envA[:len(envA)+shift]
+            segB = envB[-shift:]
+
+        segA = segA - np.mean(segA)
+        segB = segB - np.mean(segB)
+        denom = np.sqrt(np.sum(segA**2)*np.sum(segB**2))
+
+        if denom == 0:
+            scores[jj] = 0
+        else:
+            scores[jj] = np.sum(segA*segB)/denom
+
+    bestIdx = int(np.argmax(scores))
+    lagSec = lagList[bestIdx]*gridStep
+
+    return(lagSec)
+
 def selectStudyFoot(FilePath):
     """
     Ask once which foot the IMU was worn on, and remember it for the study.

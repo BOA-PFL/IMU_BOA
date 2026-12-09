@@ -20,6 +20,7 @@ import os
 
 from IMUFunctions import filtIMUsig, askDataCheck, loadProcessingDecisions, saveProcessingDecision
 from IMUFunctions import windowToIndices, sharedTrialWindow
+from IMUFunctions import resampleToReference, envelopeLag
 
 # Overall file path
 oPath = 'Z:/Testing Segments/SnowSports/Snowboard/2026_Mechanistic_SnowboardWrapMechII_K2/'
@@ -179,7 +180,8 @@ for ii in range(len(Lentries_board)):
     # against the previous trial's turns
     ipeaks = []
     ipeaks_up = []
-    lag = 0
+    startOffset = np.nan
+    residLag = np.nan
 
     # A trial rejected in a previous run is skipped even if someone has moved
     # its files back into the main folder: the decision governs, not the folder
@@ -245,10 +247,14 @@ for ii in range(len(Lentries_board)):
     igyr_board = np.array(Ldf_board.iloc[:,5:8])
     rawTime_board = np.array(Ldf_board.iloc[:,0])
 
-    # The sensor's own elapsed time. The RAW column is kept as well, because
-    # the trial window is an absolute time and two sensors neither start on
-    # the same sample nor always run at the same rate
-    IMUtime_board = (rawTime_board - rawTime_board[0])*(1e-6)
+    # ONE origin for both sensors. The sensors are switched on by hand, so one
+    # often starts well after the other. Re-zeroing each sensor on its own
+    # first sample makes two recordings that began at different moments both
+    # start at zero, and they then look simultaneous when they are not. The
+    # board's first sample is used as the origin, so the board's own elapsed
+    # time is unchanged and the boot carries its true head start
+    clockOrigin = rawTime_board[0]
+    IMUtime_board = (rawTime_board - clockOrigin)*(1e-6)
 
     # Looked up by trial name, never by position in the boot list
     bootName = bootByTrial.get(trialStem, '')
@@ -258,7 +264,25 @@ for ii in range(len(Lentries_board)):
         Ldf_boot = pd.read_csv(fPath + bootName, sep = ',', header = 0)
         igyr_boot = np.array(Ldf_boot.iloc[:,5:8])
         rawTime_boot = np.array(Ldf_boot.iloc[:,0])
-        IMUtime_boot = (rawTime_boot - rawTime_boot[0])*(1e-6)
+        IMUtime_boot = (rawTime_boot - clockOrigin)*(1e-6)
+
+        # Positive when the boot was started after the board
+        startOffset = IMUtime_boot[0]
+
+        # A check on the clock itself, measured on the WHOLE recordings before
+        # anything is cropped. It answers a different question from the start
+        # offset: the offset says when each sensor was switched on, this says
+        # whether the two sets of timestamps agree about when the rider was
+        # actually moving. Nothing is shifted by it
+        residLag = envelopeLag(rawTime_boot, igyr_boot, rawTime_board, igyr_board)
+
+        print('   boot starts ' + str(round(startOffset,2)) + ' s after the board'
+              + ', residual ' + str(round(residLag,2)) + ' s')
+
+        if abs(residLag) > 0.25:
+            print('   WARNING: the two sensors disagree about when the rider '
+                  'was moving. Check that these two files are the same trial '
+                  'and that neither sensor was reset mid-collection')
     else:
         print('   no boot file for this trial, board metrics only')
 
@@ -284,39 +308,44 @@ for ii in range(len(Lentries_board)):
     igyr_board = filtIMUsig(igyr_board,gyr_cut,IMUtime_board)
 
     if hasBoot == True:
-        [boot_st,boot_en] = windowToIndices(rawTime_boot, trialWindow)
+        # The boot is cropped with a small margin on either side. The two
+        # sensors do not take their samples at the same instants, so the boot
+        # sample nearest the end of the window can land just before the
+        # board's last one, which would leave the final turn of every trial
+        # with a few milliseconds of missing boot data and a NaN boot flex.
+        # The margin also gives the filter a run-up into the window
+        windowMargin = 0.5
+        bootWindow = [trialWindow[0] - windowMargin, trialWindow[1] + windowMargin]
+
+        [boot_st,boot_en] = windowToIndices(rawTime_boot, bootWindow)
         IMUtime_boot = IMUtime_boot[boot_st:boot_en]
         igyr_boot = igyr_boot[boot_st:boot_en,:]
         igyr_boot = filtIMUsig(igyr_boot, gyr_cut, IMUtime_boot)
 
-        # IMU alignment: Cross correlate the boot and board signals
-        # Note: This assumes that the IMU is placed on the front boot
+        # Note: This assumes that the IMU is placed on the leading/front boot
         if tmpDir == 'Goofy': # Note: if the IMU is place on the back boot, this will need to be changed to regular
             igyr_boot = -igyr_boot
 
-        # The two are already on the same clock, so this is a residual
-        # correction rather than the alignment itself
-        corr = sig.correlate(igyr_boot[:,2],igyr_board[:,1], mode = 'full')
+        # Put the boot onto the BOARD's sample times. Up to here the two are
+        # only on a common clock; this is what makes sample jj the same instant
+        # in both, which every turn index below relies on.
+        #
+        # This replaces a whole-sample cross correlation of the two roll rates.
+        # That could not have been right: it shifted by a number of SAMPLES,
+        # which only lines the two up when they share a sample rate, and it
+        # matched a periodic turning signal against itself, so its best match
+        # could sit a whole turn away from the truth while looking convincing
+        [igyr_boot, nGap] = resampleToReference(IMUtime_board, IMUtime_boot, igyr_boot)
 
-        lags = sig.correlation_lags(len(igyr_boot[:,2]),len(igyr_board[:,1]),mode='full')
+        # IMUtime_board now describes the boot as well. IMUtime_boot is not
+        # read again below: using it there would put the head start back in
 
-        lag = lags[np.argmax(corr)]
-
-        if lag > 0:
-            igyr_boot = igyr_boot[lag:,:]
-            IMUtime_boot = IMUtime_boot[lag:]
-            igyr_board = igyr_board[:-lag,:]
-            IMUtime_board = IMUtime_board[:-lag]
-
-        elif lag < 0:
-            igyr_boot = igyr_boot[:lag,:]
-            IMUtime_boot = IMUtime_boot[:lag]
-            igyr_board = igyr_board[-lag:,:]
-            IMUtime_board = IMUtime_board[-lag:]
-
-        # Recomputed because the board was trimmed to match the boot
-        igyr_det = filtIMUsig(igyr_board,0.5,IMUtime_board)
-        igyr_det = igyr_det[:,1]
+        if nGap > 0:
+            sampleTime = np.mean(np.diff(IMUtime_board))
+            gapSec = nGap*sampleTime
+            print('   the boot recording misses ' + str(round(gapSec,2)) +
+                  ' s of the trial window. Turns there get a NaN boot flex '
+                  'rather than an invented one')
 
     #__________________________________________________________________________
     # Turn detection
@@ -355,8 +384,9 @@ for ii in range(len(Lentries_board)):
         plt.subplot(1,2,1)
         plt.plot(igyr_board[:,1], label = 'board gyr')
         if hasBoot == True:
-            plt.plot(igyr_boot[:,2], label = 'shifted boot gyr')
-            plt.title('XCorr Check: Shifted Frames:'+str(lag))
+            plt.plot(igyr_boot[:,2], label = 'boot gyr, on the board clock')
+            plt.title('Alignment: boot starts ' + str(round(startOffset,2)) +
+                      ' s after the board\nresidual ' + str(round(residLag,2)) + ' s')
         else:
             plt.title('Board only: no boot file')
         plt.legend(fontsize = 8)
@@ -432,7 +462,10 @@ for ii in range(len(Lentries_board)):
             tmp_boardang = tmp_boardang-drift_board
 
             if hasBoot == True:
-                tmp_bootang =cumulative_trapezoid(igyr_boot[ipeaks_up[jj]:ipeaks_up[jj+1], 2], IMUtime_boot[ipeaks_up[jj]:ipeaks_up[jj+1]], initial = 0, axis = 0)
+                # IMUtime_board, because the boot now sits on the board's
+                # own sample times. Reading IMUtime_boot here would put the
+                # boot's head start back into the integration
+                tmp_bootang =cumulative_trapezoid(igyr_boot[ipeaks_up[jj]:ipeaks_up[jj+1], 2], IMUtime_board[ipeaks_up[jj]:ipeaks_up[jj+1]], initial = 0, axis = 0)
 
                 slope_boot = tmp_bootang[-1]/(len(tmp_bootang)-1)
                 drift_boot = (slope_boot*np.ones([len(tmp_bootang)]))*(np.array(range(len(tmp_bootang))))
