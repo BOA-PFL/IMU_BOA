@@ -19,32 +19,51 @@ import os
 # import addcopyfighandler
 
 from IMUFunctions import filtIMUsig, askDataCheck, loadProcessingDecisions, saveProcessingDecision
-from IMUFunctions import pairIMUfilesByTrial, windowToIndices, sharedTrialWindow
+from IMUFunctions import windowToIndices, sharedTrialWindow
 
 # Overall file path
-oPath = 'Z:/Testing Segments/SnowSports/Snowboard/2024/EH_Snowboard_BurtonWrap_Perf_Dec2024/'
+oPath = 'Z:/Testing Segments/SnowSports/Snowboard/2026_Mechanistic_SnowboardWrapMechII_K2/'
 
 # Obtain IMU signals
 fPath = oPath + 'IMU/'
 
-# Sensors. Every trial in this collection is the boot plus ONE board sensor,
-# and the board serial changes between subjects: 04580 on 18 trials, 03399 on
-# 12 and 04116 on 11. The board is therefore identified as the sensor that is
-# not the boot, rather than by matching a serial.
-#
-# SHANKno is empty because this collection has no shank sensor. An earlier
-# version of this script took 03399 to be a shank, but 03399 is a BOARD
-# sensor here - the two lists overlapped, and the shank list held 12 files
-# against a loop that ran 41 times
+# Sensors. The board is what this script is about: the loop walks the BOARD
+# files, and every trial needs one. The boot is optional - a trial with no
+# boot file still yields the board metrics, and only the boot ones are left
+# blank. There is no shank; that sensor is no longer part of this testing
+BOARDno = '04901'
 BOOTno = '04241'
-BOARDnos = ['04116','03399','04580']
-SHANKno = ''
 
-Lentries = [fName for fName in os.listdir(fPath) if fName.endswith('lowg.csv')]
+Lentries_board = [fName for fName in os.listdir(fPath) if fName.endswith('lowg.csv') and fName.count(BOARDno)]
+Lentries_boot = [fName for fName in os.listdir(fPath) if fName.endswith('lowg.csv') and fName.count(BOOTno)]
 
-# Grouped into trials so the run is delimited once and used for every sensor
-[trialStems, trialFiles] = pairIMUfilesByTrial(Lentries, [BOOTno] + BOARDnos)
-print(str(len(Lentries)) + ' low-g files form ' + str(len(trialStems)) + ' trials')
+# The boot file belonging to each trial, keyed on the file name with the
+# serial block removed. Built once up front, and keyed rather than indexed:
+# pairing the two lists by position only works while every board file has a
+# boot file, and silently reads another trial the moment one is missing
+bootByTrial = {}
+
+for ii in range(len(Lentries_boot)):
+    bootStem = Lentries_boot[ii].split('_TS-')[0]
+    if bootStem in bootByTrial:
+        print('More than one boot file for ' + bootStem + ', so none is used')
+        bootByTrial[bootStem] = ''
+    else:
+        bootByTrial[bootStem] = Lentries_boot[ii]
+
+withBoot = 0
+for ii in range(len(Lentries_board)):
+    boardStem = Lentries_board[ii].split('_TS-')[0]
+    if bootByTrial.get(boardStem, '') != '':
+        withBoot = withBoot + 1
+
+print(str(len(Lentries_board)) + ' board files, ' + str(withBoot) + ' with a boot file')
+if withBoot < len(Lentries_board):
+    print('   trials with no boot are still processed, without the boot metrics:')
+    for ii in range(len(Lentries_board)):
+        boardStem = Lentries_board[ii].split('_TS-')[0]
+        if bootByTrial.get(boardStem, '') == '':
+            print('      ' + boardStem)
 
 # Data-quality decisions recorded by previous runs. Loading these is what
 # stops a trial being judged twice. Named per script: one data folder is often
@@ -52,8 +71,26 @@ print(str(len(Lentries)) + ' low-g files form ' + str(len(trialStems)) + ' trial
 scriptName = 'Snowboard_IMU'
 decisions = loadProcessingDecisions(fPath, scriptName)
 
-        
-bindingDat = pd.read_excel(oPath + 'QualData.xlsx', 'Qual')
+# Subject names that are spelled differently in the file names and in the
+# binding workbook. Written out one by one rather than matched loosely: a
+# near-miss here silently rotates the board by another rider's binding angle
+nameFixes = {}
+nameFixes['BrendanPinhiero'] = 'BrendanPinheiro'
+nameFixes['xanderricker'] = 'AlexanderRicker'
+
+# Binding angles and riding stance. Named per collection - QualData.xlsx in
+# the 2024 study, the collection's own workbook in 2026 - so it is set here
+# rather than guessed from the folder
+qualFile = oPath + '2026_Mechanistic_SnowboardWrapMechII_K2.xlsx'
+
+if os.path.exists(qualFile) == False:
+    raise FileNotFoundError('The binding workbook is not here: ' + qualFile +
+                            '. It holds FrontBindingAngle and RidingDirection, '
+                            'which the board rotation and the boot sign both '
+                            'need, so there is nothing to compute without it. '
+                            'Set qualFile to whatever this collection calls it.')
+
+bindingDat = pd.read_excel(qualFile, 'Qual')
 bindingDat = bindingDat.iloc[:,:5].dropna()
 bindingDat['Subject'] = bindingDat['Subject'].str.replace(' ', '')
 
@@ -133,74 +170,97 @@ TurnTime = []
 
 print('This script assumes that the IMU is placed on the leading/front boot')
 
-for ii in range(len(trialStems)):
-    trialStem = trialStems[ii]
-    print(trialStem)
-    sensorFiles = trialFiles[trialStem]
+for ii in range(len(Lentries_board)):
+    fileBoard = Lentries_board[ii]
+    print(fileBoard)
+    trialStem = fileBoard.split('_TS-')[0]
 
     # Cleared so that a trial failing before detection cannot be processed
     # against the previous trial's turns
     ipeaks = []
     ipeaks_up = []
-
-    #__________________________________________________________________________
-    # Work out which file is which sensor. The board serial changes between
-    # subjects, so the board is whatever is not the boot and not the shank
-    bootName = ''
-    boardName = ''
-    shankName = ''
-
-    for mm in range(len(sensorFiles)):
-        serial = sensorFiles[mm][0]
-        fName = sensorFiles[mm][1]
-
-        if serial == BOOTno:
-            bootName = fName
-        elif SHANKno != '' and serial == SHANKno:
-            shankName = fName
-        else:
-            boardName = fName
-
-    if bootName == '' or boardName == '':
-        print('   missing the boot or the board sensor, skipping this trial')
-        continue
+    lag = 0
 
     # A trial rejected in a previous run is skipped even if someone has moved
-    # its files back into the main folder: the decision governs, not the
-    # folder. Keyed on the TRIAL, because one window and one turn detection
-    # cover every sensor the trial holds
+    # its files back into the main folder: the decision governs, not the folder
     priorDecision = decisions.get(trialStem, '')
     if priorDecision == 'bad' and data_check != 2:
         print('   Previously excluded, skipping: ' + trialStem)
         continue
 
-    # Extract trial information
-    tmpsName = trialStem.split(sep = "-")[1]
-    tmpDir = trialStem.split(sep = '-')[2] # Regular or Goofy
-    tmpConfig = trialStem.split(sep = "-")[3]
-    tmpTrialNo = trialStem.split(sep = "-")[4][0]
+    #__________________________________________________________________________
+    # Extract trial information. Two name layouts are in use here: most files
+    # carry the stance between the subject and the config, and one subject's
+    # do not. The layout is read from the field count rather than assumed
+    nameParts = trialStem.split(sep = "-")
+    tmpsName = nameParts[1]
 
-    # Import .csv
-    Ldf_board = pd.read_csv(fPath + boardName,sep=',', header = 0)
+    if tmpsName in nameFixes:
+        tmpsName = nameFixes[tmpsName]
+
+    if len(nameParts) == 5:
+        tmpDir = nameParts[2] # Regular or Goofy
+        tmpConfig = nameParts[3]
+        tmpTrialNo = nameParts[4][0]
+    elif len(nameParts) == 4:
+        # No stance field in this name; it comes from the workbook below
+        tmpDir = ''
+        tmpConfig = nameParts[2]
+        tmpTrialNo = nameParts[3][0]
+    else:
+        print('   name has ' + str(len(nameParts)) + ' fields, not 4 or 5. Skipping')
+        continue
+
+    #__________________________________________________________________________
+    # Binding angle and riding stance. Looked up BEFORE the data check, so a
+    # trial that cannot be computed is never put in front of the reviewer
+    subjectRow = bindingDat[bindingDat.Subject == tmpsName].reset_index()
+
+    if len(subjectRow) == 0:
+        print('   ' + tmpsName + ' is not in the binding workbook. Skipping')
+        continue
+
+    frontAng = subjectRow['FrontBindingAngle'][0] * np.pi/180 # convert to radians
+    qualDir = str(subjectRow['RidingDirection'][0])
+
+    # The stance sets BOTH the sign of the boot gyroscope and the direction
+    # the board is rotated by, and those two disagree when it is wrong, so it
+    # is never defaulted. The workbook is the record of what the rider does,
+    # so it wins over the file name - but a disagreement is worth seeing
+    if tmpDir == '':
+        tmpDir = qualDir
+    elif tmpDir != qualDir:
+        print('   stance in the name (' + tmpDir + ') disagrees with the '
+              'workbook (' + qualDir + '), using the workbook')
+        tmpDir = qualDir
+
+    if tmpDir != 'Regular' and tmpDir != 'Goofy':
+        print('   stance for ' + tmpsName + ' reads ' + repr(tmpDir) +
+              ', which is neither Regular nor Goofy. Skipping')
+        continue
+
+    #__________________________________________________________________________
+    # Import .csv. The board is required; the boot is not
+    Ldf_board = pd.read_csv(fPath + fileBoard,sep=',', header = 0)
     igyr_board = np.array(Ldf_board.iloc[:,5:8])
     rawTime_board = np.array(Ldf_board.iloc[:,0])
 
-    Ldf_boot = pd.read_csv(fPath + bootName, sep = ',', header = 0)
-    igyr_boot = np.array(Ldf_boot.iloc[:,5:8])
-    rawTime_boot = np.array(Ldf_boot.iloc[:,0])
-
-    # Each sensor's own elapsed time. The RAW column is kept as well, because
-    # the trial window is an absolute time and the sensors neither start on
-    # the same sample nor always run at the same rate - in this collection
-    # the boot ranges 227-1138 Hz and the board 227-2274 Hz
+    # The sensor's own elapsed time. The RAW column is kept as well, because
+    # the trial window is an absolute time and two sensors neither start on
+    # the same sample nor always run at the same rate
     IMUtime_board = (rawTime_board - rawTime_board[0])*(1e-6)
-    IMUtime_boot = (rawTime_boot - rawTime_boot[0])*(1e-6)
 
-    if shankName != '':
-        Ldf_shank = pd.read_csv(fPath + shankName, sep = ',', header = 0)
-        igyr_shank = np.array(Ldf_shank.iloc[:,5:8])
-        rawTime_shank = np.array(Ldf_shank.iloc[:,0])
-        IMUtime_shank = (rawTime_shank - rawTime_shank[0])*(1e-6)
+    # Looked up by trial name, never by position in the boot list
+    bootName = bootByTrial.get(trialStem, '')
+    hasBoot = bootName != ''
+
+    if hasBoot == True:
+        Ldf_boot = pd.read_csv(fPath + bootName, sep = ',', header = 0)
+        igyr_boot = np.array(Ldf_boot.iloc[:,5:8])
+        rawTime_boot = np.array(Ldf_boot.iloc[:,0])
+        IMUtime_boot = (rawTime_boot - rawTime_boot[0])*(1e-6)
+    else:
+        print('   no boot file for this trial, board metrics only')
 
     # Detection signal based on the angular velocity of the snowboard shifting
     # while turning from the heel to toe edges of the snowboard
@@ -208,13 +268,12 @@ for ii in range(len(trialStems)):
     igyr_det = igyr_det[:,1]
 
     #__________________________________________________________________________
-    # Trial Segmentation: ONCE for the trial, on the board, and carried to
-    # every other sensor as an absolute TIME rather than as sample indices
+    # Trial Segmentation: once for the trial, on the board, and carried to the
+    # boot as an absolute TIME rather than as sample indices
     trialWindow = sharedTrialWindow(fPath, trialStem, igyr_det,
-                                    rawTime_board, boardName)
+                                    rawTime_board, fileBoard)
 
     [tmp_st,tmp_en] = windowToIndices(rawTime_board, trialWindow)
-    [boot_st,boot_en] = windowToIndices(rawTime_boot, trialWindow)
 
     #__________________________________________________________________________
     # Use only the data from the pre-selected region
@@ -222,114 +281,42 @@ for ii in range(len(trialStems)):
     igyr_board = igyr_board[tmp_st:tmp_en,:]
     igyr_det = igyr_det[tmp_st:tmp_en]
 
-    IMUtime_boot = IMUtime_boot[boot_st:boot_en]
-    igyr_boot = igyr_boot[boot_st:boot_en,:]
-
-    if shankName != '':
-        [shank_st,shank_en] = windowToIndices(rawTime_shank, trialWindow)
-        IMUtime_shank = IMUtime_shank[shank_st:shank_en]
-        igyr_shank = igyr_shank[shank_st:shank_en,:]
-
     igyr_board = filtIMUsig(igyr_board,gyr_cut,IMUtime_board)
-    igyr_boot = filtIMUsig(igyr_boot, gyr_cut, IMUtime_boot)
 
-    # IMU alignment: Cross correlate the boot and board signals
-    # Note: This assumes that the IMU is placed on the front boot
-    if tmpDir == 'Goofy': # Note: if the IMU is place on the back boot, this will need to be changed to regular
-        igyr_boot = -igyr_boot
+    if hasBoot == True:
+        [boot_st,boot_en] = windowToIndices(rawTime_boot, trialWindow)
+        IMUtime_boot = IMUtime_boot[boot_st:boot_en]
+        igyr_boot = igyr_boot[boot_st:boot_en,:]
+        igyr_boot = filtIMUsig(igyr_boot, gyr_cut, IMUtime_boot)
 
-    # The two are already on the same clock, so this is a residual correction
-    # rather than the alignment itself
-    corr = sig.correlate(igyr_boot[:,2],igyr_board[:,1], mode = 'full')
+        # IMU alignment: Cross correlate the boot and board signals
+        # Note: This assumes that the IMU is placed on the front boot
+        if tmpDir == 'Goofy': # Note: if the IMU is place on the back boot, this will need to be changed to regular
+            igyr_boot = -igyr_boot
 
-    lags = sig.correlation_lags(len(igyr_boot[:,2]),len(igyr_board[:,1]),mode='full')
+        # The two are already on the same clock, so this is a residual
+        # correction rather than the alignment itself
+        corr = sig.correlate(igyr_boot[:,2],igyr_board[:,1], mode = 'full')
 
-    lag = lags[np.argmax(corr)]
+        lags = sig.correlation_lags(len(igyr_boot[:,2]),len(igyr_board[:,1]),mode='full')
 
-    if lag > 0:
-        igyr_boot = igyr_boot[lag:,:]
-        IMUtime_boot = IMUtime_boot[lag:]
-        igyr_board = igyr_board[:-lag,:]
-        IMUtime_board = IMUtime_board[:-lag]
-
-    elif lag < 0:
-        igyr_boot = igyr_boot[:lag,:]
-        IMUtime_boot = IMUtime_boot[:lag]
-        igyr_board = igyr_board[-lag:,:]
-        IMUtime_board = IMUtime_board[-lag:]
-
-    igyr_det = filtIMUsig(igyr_board,0.5,IMUtime_board)
-    igyr_det = igyr_det[:,1]
-
-    #__________________________________________________________________________
-    # Align the shank IMU to the already aligned boot/board signals.
-    # Skipped entirely when the trial has no shank sensor, which is every
-    # trial in this collection: each one holds the boot plus a single board
-    # sensor, and 03399 - treated as a shank by an earlier version of this
-    # script - is a BOARD sensor for 12 of the trials
-    if shankName != '':
-        corr = sig.correlate(igyr_boot[:,2],igyr_shank[:,2], mode = 'full')
-        lags = sig.correlation_lags(len(igyr_boot[:,2]),len(igyr_shank[:,2]),mode='full')
         lag = lags[np.argmax(corr)]
 
         if lag > 0:
-            igyr_shank = igyr_shank[:-lag,:]
-            IMUtime_shank = IMUtime_shank[:-lag]
+            igyr_boot = igyr_boot[lag:,:]
+            IMUtime_boot = IMUtime_boot[lag:]
+            igyr_board = igyr_board[:-lag,:]
+            IMUtime_board = IMUtime_board[:-lag]
 
         elif lag < 0:
-            igyr_shank = igyr_shank[-lag:,:]
-            IMUtime_shank = IMUtime_shank[-lag:]
+            igyr_boot = igyr_boot[:lag,:]
+            IMUtime_boot = IMUtime_boot[:lag]
+            igyr_board = igyr_board[-lag:,:]
+            IMUtime_board = IMUtime_board[-lag:]
 
-        # quick check to make sure signals are aligned
-        plt.figure(101)
-        plt.clf()
-        plt.plot(igyr_boot[:,2], label = 'shifted boot gyr')
-        plt.plot(igyr_board[:,1], label = 'shifted board gyr')
-        plt.plot(igyr_shank[:,2], label = 'shifted shank gyr')
-        plt.legend(fontsize = 8)
-        plt.title(trialStem)
-        plt.tight_layout()
-        plt.show(block = False)
-        plt.pause(0.1)
-        alignAnswer = askDataCheck('Do the signals align?')
-
-        if alignAnswer is None:
-            # The question was never answered, so the shank orientation is
-            # unknown. Nothing is recorded and the trial is left for the
-            # next run rather than processed on a guess
-            print('   alignment question not answered, leaving this trial')
-            plt.close('all')
-            continue
-
-        if alignAnswer == False:
-            # igyr_shankSig= igyr_shank[:,2] *-1 # flip only the Z axis, if IMU placed upside down
-            igyr_shankSig = igyr_shank[:,1] *-1 # flip only the Y axis, if IMU rotated clockwise
-
-            corr = sig.correlate(igyr_boot[:,2],igyr_shankSig, mode = 'full')
-            lags = sig.correlation_lags(len(igyr_boot[:,2]),len(igyr_shankSig),mode='full')
-            lag = lags[np.argmax(corr)]
-
-            if lag > 0:
-                igyr_shankSig = igyr_shankSig[:-lag]
-                IMUtime_shank = IMUtime_shank[:-lag]
-
-            elif lag < 0:
-                igyr_shankSig = igyr_shankSig[-lag:]
-                IMUtime_shank = IMUtime_shank[-lag:]
-
-            plt.figure(102)
-            plt.clf()
-            plt.plot(igyr_boot[:,2], label = 'shifted boot gyr')
-            plt.plot(igyr_board[:,1], label = 'shifted board gyr')
-            plt.plot(igyr_shankSig, label = 'shifted shank gyr')
-            plt.legend(fontsize = 8)
-            plt.title(trialStem)
-            plt.tight_layout()
-            plt.show(block = False)
-            plt.pause(0.1)
-            alignAnswer = askDataCheck('Do the signals align now?')
-
-        plt.close('all')
+        # Recomputed because the board was trimmed to match the boot
+        igyr_det = filtIMUsig(igyr_board,0.5,IMUtime_board)
+        igyr_det = igyr_det[:,1]
 
     #__________________________________________________________________________
     # Turn detection
@@ -366,12 +353,13 @@ for ii in range(len(trialStems)):
         plt.figure(103)
         plt.clf()
         plt.subplot(1,2,1)
-        plt.plot(igyr_boot[:,2], label = 'shifted boot gyr')
-        plt.plot(igyr_board[:,1], label = 'shifted board gyr')
-        if shankName != '':
-            plt.plot(igyr_shank[:,2], label = 'shifted shank gyr')
+        plt.plot(igyr_board[:,1], label = 'board gyr')
+        if hasBoot == True:
+            plt.plot(igyr_boot[:,2], label = 'shifted boot gyr')
+            plt.title('XCorr Check: Shifted Frames:'+str(lag))
+        else:
+            plt.title('Board only: no boot file')
         plt.legend(fontsize = 8)
-        plt.title('XCorr Check: Shifted Frames:'+str(lag))
         plt.ylabel('Angular Velocity (deg/sec)')
         plt.subplot(1,2,2)
         plt.plot(igyr_det)
@@ -423,7 +411,6 @@ for ii in range(len(trialStems)):
         tmp_boardheel, tmp_boardtoe = findEdgeAng_gyr(igyr_board[:,1],IMUtime_board,ipeaks_up)
         boardAng_toe.extend(tmp_boardtoe)
         boardAng_heel.extend(tmp_boardheel)
-        frontAng = bindingDat[bindingDat.Subject == tmpsName].reset_index()['FrontBindingAngle'][0] * np.pi/180 # convert to radians
 
         for jj in range(len(ipeaks_up)-1):
             igyr_boardTrim = igyr_board[ipeaks_up[jj]:ipeaks_up[jj+1], :]
@@ -438,25 +425,27 @@ for ii in range(len(trialStems)):
             igyr_boardRot = (rotZ @ igyr_boardTrim.T).T
 
             tmp_boardang=cumulative_trapezoid(igyr_boardRot[:, 1], IMUtime_board[ipeaks_up[jj]:ipeaks_up[jj+1]], initial = 0, axis = 0)
-            tmp_bootang =cumulative_trapezoid(igyr_boot[ipeaks_up[jj]:ipeaks_up[jj+1], 2], IMUtime_boot[ipeaks_up[jj]:ipeaks_up[jj+1]], initial = 0, axis = 0)
 
             # Remove drift
             slope_board = tmp_boardang[-1]/(len(tmp_boardang)-1)
             drift_board = (slope_board*np.ones([len(tmp_boardang)]))*(np.array(range(len(tmp_boardang))))
             tmp_boardang = tmp_boardang-drift_board
 
+            if hasBoot == True:
+                tmp_bootang =cumulative_trapezoid(igyr_boot[ipeaks_up[jj]:ipeaks_up[jj+1], 2], IMUtime_boot[ipeaks_up[jj]:ipeaks_up[jj+1]], initial = 0, axis = 0)
 
-            slope_boot = tmp_bootang[-1]/(len(tmp_bootang)-1)
-            drift_boot = (slope_boot*np.ones([len(tmp_bootang)]))*(np.array(range(len(tmp_bootang))))
-            tmp_bootang = tmp_bootang-drift_boot
+                slope_boot = tmp_bootang[-1]/(len(tmp_bootang)-1)
+                drift_boot = (slope_boot*np.ones([len(tmp_bootang)]))*(np.array(range(len(tmp_bootang))))
+                tmp_bootang = tmp_bootang-drift_boot
 
-            tmp_boot_flex = tmp_bootang-tmp_boardang
-            boot_flex.append(abs(np.min(tmp_boot_flex)))
-
-
-            ## add shank metrics
-            # shankAng_toe =
-            # shankAng_heel =
+                tmp_boot_flex = tmp_bootang-tmp_boardang
+                boot_flex.append(abs(np.min(tmp_boot_flex)))
+            else:
+                # Boot flex is the boot angle MINUS the board angle, so with no
+                # boot sensor it is not measurable. Recorded as NaN rather than
+                # skipped, so every outcomes column stays the same length and
+                # the board metrics for this trial still line up with their rows
+                boot_flex.append(np.nan)
 
             TurnTime.append(IMUtime_board[ipeaks_up[jj+1]]-IMUtime_board[ipeaks_up[jj]])
 
