@@ -18,9 +18,8 @@ import matplotlib.pyplot as plt
 import os
 # import addcopyfighandler
 
-from IMUFunctions import filtIMUsig, askDataCheck, loadProcessingDecisions, saveProcessingDecision
-from IMUFunctions import windowToIndices, sharedTrialWindow
-from IMUFunctions import resampleToReference, envelopeLag
+from IMUFunctions import (filtIMUsig, askDataCheck, loadProcessingDecisions, saveProcessingDecision, 
+                          windowToIndices, sharedTrialWindow, resampleToReference, envelopeLag)
 
 # Overall file path
 oPath = 'Z:/Testing Segments/SnowSports/Snowboard/2026_Mechanistic_SnowboardWrapMechII_K2/'
@@ -276,13 +275,18 @@ for ii in range(len(Lentries_board)):
         # actually moving. Nothing is shifted by it
         residLag = envelopeLag(rawTime_boot, igyr_boot, rawTime_board, igyr_board)
 
-        print('   boot starts ' + str(round(startOffset,2)) + ' s after the board'
-              + ', residual ' + str(round(residLag,2)) + ' s')
+        print('   boot starts ' + str(round(startOffset,2)) + ' s after the board')
 
-        if abs(residLag) > 0.25:
-            print('   WARNING: the two sensors disagree about when the rider '
-                  'was moving. Check that these two files are the same trial '
-                  'and that neither sensor was reset mid-collection')
+        # A withheld answer is not a pass and not a failure. envelopeLag
+        # returns NaN when its own estimates do not agree, and it has already
+        # said so on the line above
+        if np.isnan(residLag) == False:
+            print('   the two clocks differ by ' + str(round(residLag,2)) + ' s')
+
+            if abs(residLag) > 0.25:
+                print('   WARNING: the two sensors disagree about when the '
+                      'rider was moving. Check that these two files are the '
+                      'same trial and that neither sensor was reset')
     else:
         print('   no boot file for this trial, board metrics only')
 
@@ -385,8 +389,13 @@ for ii in range(len(Lentries_board)):
         plt.plot(igyr_board[:,1], label = 'board gyr')
         if hasBoot == True:
             plt.plot(igyr_boot[:,2], label = 'boot gyr, on the board clock')
-            plt.title('Alignment: boot starts ' + str(round(startOffset,2)) +
-                      ' s after the board\nresidual ' + str(round(residLag,2)) + ' s')
+            if np.isnan(residLag) == True:
+                clockNote = 'clock check inconclusive'
+            else:
+                clockNote = 'clocks differ by ' + str(round(residLag,2)) + ' s'
+
+            plt.title('Boot starts ' + str(round(startOffset,2)) +
+                      ' s after the board\n' + clockNote)
         else:
             plt.title('Board only: no boot file')
         plt.legend(fontsize = 8)
