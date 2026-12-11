@@ -486,7 +486,6 @@ oTrial = []
 sampEntX_foot = []
 sampEntY_foot = []
 sampEntZ_foot = []
-badFileList = []
 
 for ii, fName in enumerate(Lentries_foot):
     trialStem = fName.split('_TS-')[0]
@@ -514,184 +513,180 @@ for ii, fName in enumerate(Lentries_foot):
     GS = []
     HS_t = []
 
-    try:
-        #ii = 6
-        #fName = Lentries_foot[ii]
-        
-        
-        sub = fName.split('-')[1]
-        conf = fName.split('-')[2]
-        trial = fName.split('-')[4].split('_')[0]
-        mvmt = fName.split('-')[3]
-        
-        if 'rail' in mvmt:
-        # Load the trials here
-        
-        
-            Ldf_foot = pd.read_csv(fPath + fName,sep=',', header = 0)
-            Hdf_foot = pd.read_csv(fPath + fileHigh_foot,sep=',', header = 0)
-            
-            # Ldf_pel = pd.read_csv(fPath + Lentries_pel[ii],sep=',', header = 0)
-            # Hdf_pel = pd.read_csv(fPath + Hentries_pel[ii],sep=',', header = 0)
-            
-            [IMUtime_foot, iacc_foot, igyr_foot] = align_fuse_extract_IMU(Ldf_foot, Hdf_foot)
-            # [IMUtime_pel, iacc_pel, igyr_pel] = align_fuse_extract_IMU(Ldf_pel, Hdf_pel)
-            
-            
-            ## Convert the time
-            t0 = IMUtime_foot[0]
-            IMUtime_foot = (IMUtime_foot - t0)*(1e-6)        
-            # IMUtime_pel = (IMUtime_pel - t0)*(1e-6)
-            
-            # if IMUtime_pel[0] > 0:
-            #     tdiff = abs(IMUtime_foot - IMUtime_pel[0])
-            #     minidx = np.argmin(tdiff)
-            #     IMUtime_foot = IMUtime_foot[minidx:]
-            #     iacc_foot = iacc_foot[minidx:, :]
-            #     igyr_foot = igyr_foot[minidx:, :]
-                
-            # else:
-            #     minidx = np.argmin(abs(IMUtime_pel))
-            #     IMUtime_pel = IMUtime_pel[minidx:]
-            #     iacc_pel = iacc_pel[minidx:, :]
-            #     igyr_pel = igyr_pel[minidx:, :]
-                
-                   
-            ## Identify foot contact & midstance
-            
+    #ii = 6
+    #fName = Lentries_foot[ii]
+    sub = fName.split('-')[1]
+    conf = fName.split('-')[2]
+    trial = fName.split('-')[4].split('_')[0]
+    mvmt = fName.split('-')[3]
     
+    if 'rail' in mvmt:
+    # Load the trials here
+    
+    
+        Ldf_foot = pd.read_csv(fPath + fName,sep=',', header = 0)
+        Hdf_foot = pd.read_csv(fPath + fileHigh_foot,sep=',', header = 0)
+        
+        # Ldf_pel = pd.read_csv(fPath + Lentries_pel[ii],sep=',', header = 0)
+        # Hdf_pel = pd.read_csv(fPath + Hentries_pel[ii],sep=',', header = 0)
+        
+        [IMUtime_foot, iacc_foot, igyr_foot] = align_fuse_extract_IMU(Ldf_foot, Hdf_foot)
+        # [IMUtime_pel, iacc_pel, igyr_pel] = align_fuse_extract_IMU(Ldf_pel, Hdf_pel)
+        
+        
+        ## Convert the time
+        t0 = IMUtime_foot[0]
+        IMUtime_foot = (IMUtime_foot - t0)*(1e-6)        
+        # IMUtime_pel = (IMUtime_pel - t0)*(1e-6)
+        
+        # if IMUtime_pel[0] > 0:
+        #     tdiff = abs(IMUtime_foot - IMUtime_pel[0])
+        #     minidx = np.argmin(tdiff)
+        #     IMUtime_foot = IMUtime_foot[minidx:]
+        #     iacc_foot = iacc_foot[minidx:, :]
+        #     igyr_foot = igyr_foot[minidx:, :]
             
-            # sampEntX_pel = []
-            # sampEntY_pel = []
-            # sampEntZ_pel = []
-                    
-                       
-            [HS, MS] = estIMU_FC_MS_running(iacc_foot, igyr_foot, IMUtime_foot, 1e8)
-            HS_t = IMUtime_foot[HS]
-            GS = np.where((np.diff(HS) > 0.5)*(np.diff(HS_t) < 1.5))[0]
-
-            # The data check sits HERE, on the contact detection, and not after the
-            # entropy. Sample entropy is almost the whole runtime of this script, so a
-            # trial rejected at this point costs next to nothing, while the same trial
-            # rejected further down has already been paid for in full. Placing the
-            # check before the expensive step is what keeps the speed-up worth having
-            answer = True # Defaulting to true: in case data_check is 0
-
-            if priorDecision == 'good' and data_check == 1:
-                print('   Previously accepted, not asking again: ' + trialStem)
-            elif data_check >= 1:
-                accMag = np.linalg.norm(iacc_foot, axis = 1)
-                tPlot = IMUtime_foot
-
-                plt.figure(103)
-                plt.clf()
-                plt.plot(tPlot, accMag, color = '0.7', label = 'acceleration magnitude')
-                plt.plot(tPlot[HS], accMag[HS], 'bs', label = 'foot contact')
-                plt.plot(tPlot[MS], accMag[MS], 'rx', label = 'mid-stance')
-
-                # The entropy is computed from the first 20 strides only, so the window
-                # actually used is shaded. Contacts outside it are not worth rejecting
-                # a trial over, and a trial short of 21 contacts cannot be processed
-                # at all, which is worth seeing rather than hitting as an exception
-                if len(HS) > 20:
-                    plt.axvspan(tPlot[HS[0]], tPlot[HS[20]], color = 'C2', alpha = 0.15,
-                                label = 'the 20 strides used')
-                    windowNote = str(len(HS)) + ' contacts found'
-                else:
-                    windowNote = ('ONLY ' + str(len(HS)) +
-                                  ' contacts found, 21 are needed for 20 strides')
-
-                plt.legend(fontsize = 8)
-                plt.xlabel('Time (s)')
-                plt.ylabel('Acceleration (m/s^2)')
-                plt.title(trialStem + '\n' + windowNote)
-                plt.tight_layout()
-
-                # Drawn before the dialog opens, so the window is not blank behind
-                # the question
-                plt.show(block = False)
-                plt.pause(0.1)
-
-                answer = askDataCheck()
-
-                # Record the decision straight away, inside the loop, so a run that
-                # fails later keeps every decision made so far
-                if answer is not None and (priorDecision == '' or data_check == 2):
-                    if answer == False:
-                        saveProcessingDecision(fPath, scriptName, trialStem, 'bad',
-                                               Subject=sub, Config=conf,
-                                               reason='rejected at the contact detection check')
-                    else:
-                        saveProcessingDecision(fPath, scriptName, trialStem, 'good',
-                                               Subject=sub, Config=conf)
-
-            # A rejected trial stops before the entropy is computed. An answer of None
-            # means the dialog was closed rather than answered, so nothing is recorded
-            # and the trial is simply left for the next run
-            if answer == False:
-                print('   Rejected at the contact check, no entropy computed')
-                continue
-            if answer is None:
-                print('   Check was interrupted, no entropy computed')
-                continue
-
+        # else:
+        #     minidx = np.argmin(abs(IMUtime_pel))
+        #     IMUtime_pel = IMUtime_pel[minidx:]
+        #     iacc_pel = iacc_pel[minidx:, :]
+        #     igyr_pel = igyr_pel[minidx:, :]
             
-            foot = np.concatenate((IMUtime_foot[:, None], igyr_foot, iacc_foot), axis = 1)
-            # pelvis = np.concatenate((IMUtime_pel[:, None], igyr_pel, iacc_pel), axis = 1)
-            foot = rot2gravity_foot(foot, HS, MS, GS)
-            
-            
-            # meanstride = np.mean(intp_strides(foot[:, 4], HS), axis = 1)
-            # pelvis = rot2gravity_pel (pelvis)
-            
-             
-            dat20_foot = foot[HS[0]:HS[20]+1, :]
-            
-            #plt.figure()
-            #plt.plot(dat20[:, 4])
-            
-            # Columns 4:7 hold the acceleration, now rotated
-            signals = [dat20_foot[:, 4], dat20_foot[:, 5], dat20_foot[:, 6]]
-            entropies = computeEntropySet(signals, use_kdtree, n_threads)
+               
+        ## Identify foot contact & midstance
+        
 
-            oSubject.append(sub)
-            oConfig.append(conf)
-            oTrial.append(trial)
-            sampEntX_foot.append(entropies[0])
-            sampEntY_foot.append(entropies[1])
-            sampEntZ_foot.append(entropies[2])
-           
-            
-            # dat20_pel = pelvis[HS[0]:HS[20]+1, :]
-            
-            # #plt.figure()
-            # #plt.plot(dat20[:, 4])
-            
-            # sampEntX_pel.append(nolds.sampen(dat20_pel[:, 4], emb_dim = 3, tolerance = 0.2, ))
-            # sampEntY_pel.append(nolds.sampen(dat20_pel[:, 5], emb_dim = 3, tolerance = 0.2, ))
-            # sampEntZ_pel.append(nolds.sampen(dat20_pel[:, 6], emb_dim = 3, tolerance = 0.2, ))
+        
+        # sampEntX_pel = []
+        # sampEntY_pel = []
+        # sampEntZ_pel = []
+                
                    
-           
-            
-                  
-            
-            print(str(ii+1) + ' / ' + str(len(Lentries_foot)) + ' Good')
+        [HS, MS] = estIMU_FC_MS_running(iacc_foot, igyr_foot, IMUtime_foot, 1e8)
+        HS_t = IMUtime_foot[HS]
+        GS = np.where((np.diff(HS) > 0.5)*(np.diff(HS_t) < 1.5))[0]
+
+        # The data check sits HERE, on the contact detection, and not after the
+        # entropy. Sample entropy is almost the whole runtime of this script, so a
+        # trial rejected at this point costs next to nothing, while the same trial
+        # rejected further down has already been paid for in full. Placing the
+        # check before the expensive step is what keeps the speed-up worth having
+        answer = True # Defaulting to true: in case data_check is 0
+
+        if priorDecision == 'good' and data_check == 1:
+            print('   Previously accepted, not asking again: ' + trialStem)
+        elif data_check >= 1:
+            accMag = np.linalg.norm(iacc_foot, axis = 1)
+            tPlot = IMUtime_foot
+
+            plt.figure(103)
+            plt.clf()
+            plt.plot(tPlot, accMag, color = '0.7', label = 'acceleration magnitude')
+            plt.plot(tPlot[HS], accMag[HS], 'bs', label = 'foot contact')
+            plt.plot(tPlot[MS], accMag[MS], 'rx', label = 'mid-stance')
+
+            # The entropy is computed from the first 20 strides only, so the window
+            # actually used is shaded. Contacts outside it are not worth rejecting
+            # a trial over, and a trial short of 21 contacts cannot be processed
+            # at all, which is worth seeing rather than hitting as an exception
+            if len(HS) > 20:
+                plt.axvspan(tPlot[HS[0]], tPlot[HS[20]], color = 'C2', alpha = 0.15,
+                            label = 'the 20 strides used')
+                windowNote = str(len(HS)) + ' contacts found'
+            else:
+                windowNote = ('ONLY ' + str(len(HS)) +
+                              ' contacts found, 21 are needed for 20 strides')
+
+            plt.legend(fontsize = 8)
+            plt.xlabel('Time (s)')
+            plt.ylabel('Acceleration (m/s^2)')
+            plt.title(trialStem + '\n' + windowNote)
+            plt.tight_layout()
+
+            # Drawn before the dialog opens, so the window is not blank behind
+            # the question
+            plt.show(block = False)
+            plt.pause(0.1)
+
+            answer = askDataCheck()
+
+            # Record the decision straight away, inside the loop, so a run that
+            # fails later keeps every decision made so far
+            if answer is not None and (priorDecision == '' or data_check == 2):
+                if answer == False:
+                    saveProcessingDecision(fPath, scriptName, trialStem, 'bad',
+                                           Subject=sub, Config=conf,
+                                           reason='rejected at the contact detection check')
+                else:
+                    saveProcessingDecision(fPath, scriptName, trialStem, 'good',
+                                           Subject=sub, Config=conf)
+
+        # A rejected trial stops before the entropy is computed. An answer of None
+        # means the dialog was closed rather than answered, so nothing is recorded
+        # and the trial is simply left for the next run
+        if answer == False:
+            print('   Rejected at the contact check, no entropy computed')
+            continue
+        if answer is None:
+            print('   Check was interrupted, no entropy computed')
+            continue
+
+        
+        foot = np.concatenate((IMUtime_foot[:, None], igyr_foot, iacc_foot), axis = 1)
+        # pelvis = np.concatenate((IMUtime_pel[:, None], igyr_pel, iacc_pel), axis = 1)
+        foot = rot2gravity_foot(foot, HS, MS, GS)
+        
+        
+        # meanstride = np.mean(intp_strides(foot[:, 4], HS), axis = 1)
+        # pelvis = rot2gravity_pel (pelvis)
+        
          
-    except:
-        badFileList.append(fName)
-        print(str(ii +1) + ' / ' + str(len(Lentries_foot)) + ' Bad')
+        # 21 contacts are needed for the 20 strides the entropy is computed
+        # over. Short of that this line used to raise, and the blanket except
+        # around it turned an ordinary property of the data into a lost trial.
+        # It is handled here instead, so the run carries on and says why
+        if len(HS) < 21:
+            print('   only ' + str(len(HS)) +
+                  ' contacts, 21 are needed, trial skipped')
+            continue
+
+        dat20_foot = foot[HS[0]:HS[20]+1, :]
+        
+        #plt.figure()
+        #plt.plot(dat20[:, 4])
+        
+        # Columns 4:7 hold the acceleration, now rotated
+        signals = [dat20_foot[:, 4], dat20_foot[:, 5], dat20_foot[:, 6]]
+        entropies = computeEntropySet(signals, use_kdtree, n_threads)
+
+        oSubject.append(sub)
+        oConfig.append(conf)
+        oTrial.append(trial)
+        sampEntX_foot.append(entropies[0])
+        sampEntY_foot.append(entropies[1])
+        sampEntZ_foot.append(entropies[2])
+       
+        
+        # dat20_pel = pelvis[HS[0]:HS[20]+1, :]
+        
+        # #plt.figure()
+        # #plt.plot(dat20[:, 4])
+        
+        # sampEntX_pel.append(nolds.sampen(dat20_pel[:, 4], emb_dim = 3, tolerance = 0.2, ))
+        # sampEntY_pel.append(nolds.sampen(dat20_pel[:, 5], emb_dim = 3, tolerance = 0.2, ))
+        # sampEntZ_pel.append(nolds.sampen(dat20_pel[:, 6], emb_dim = 3, tolerance = 0.2, ))
+               
+       
+        
+              
+        
+        print(str(ii+1) + ' / ' + str(len(Lentries_foot)) + ' processed')
 
 outcomes = pd.DataFrame({'Subject':list(oSubject), 'Config':list(oConfig),
                          'Trial':list(oTrial),
                          'sampEntX_foot':list(sampEntX_foot),
                          'sampEntY_foot':list(sampEntY_foot),
                          'sampEntZ_foot':list(sampEntZ_foot)})
-
-if len(badFileList) > 0:
-    print('')
-    print('Bad files:')
-    for f in badFileList:
-        print('   ' + f)
 
 outfileName = fPath + '0_CompiledSampleEntropy_Rotated.csv'
 if save_on == 1 and data_check < 2:
