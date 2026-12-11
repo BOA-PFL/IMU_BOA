@@ -26,6 +26,7 @@ import scipy.signal as sig
 from IMUFunctions import align_fuse_extract_IMU, findRotToLab
 from IMUFunctions import indexFilesByTrial, estIMU_FC_MS_running
 from IMUFunctions import askDataCheck, loadProcessingDecisions, saveProcessingDecision
+from IMUFunctions import plotContactWindow
 from scipy.signal import argrelextrema
 
 oPath = 'Z:/Testing Segments/Outdoor/TrailRunning/2024/EH_TrailStability3_Mech_July24/'
@@ -541,40 +542,8 @@ for ii, fName in enumerate(Lentries_foot):
             tPlot = section[:, 0]
             accMag = np.linalg.norm(section[:, 4:7], axis = 1)
 
-            # Only the first 21 contacts, the 20 strides, reach the entropy.
-            # They are drawn solid and everything after them faintly, so a
-            # ragged detection late in a section is not mistaken for a
-            # reason to throw the trial away
-            usedHS = HS[:21]
-            spareHS = HS[21:]
-
-            # A section the detector found nothing in still has to draw.
-            # An empty panel is precisely what this check exists to show,
-            # so it must not be the thing that throws
-            if len(usedHS) > 0:
-                lastUsed = usedHS[-1]
-                usedMS = MS[MS <= lastUsed]
-            else:
-                usedMS = MS[:0]
-
             plt.subplot(1, 3, jj+1)
-            plt.plot(tPlot, accMag, color = '0.8', label = 'acceleration magnitude')
-            plt.plot(tPlot[spareHS], accMag[spareHS], 'x', color = '0.6',
-                     label = 'contacts not used')
-            plt.plot(tPlot[usedHS], accMag[usedHS], 'bs', markersize = 4,
-                     label = 'contacts used for entropy')
-            plt.plot(tPlot[usedMS], accMag[usedMS], 'rx',
-                     label = 'mid-stance')
-
-            if len(HS) > 20:
-                plt.axvspan(tPlot[usedHS[0]], tPlot[usedHS[-1]], color = 'C2',
-                            alpha = 0.12)
-                countNote = str(len(HS)) + ' contacts'
-            elif len(HS) == 0:
-                countNote = 'NO contacts found'
-            else:
-                countNote = ('ONLY ' + str(len(HS)) +
-                             ' contacts, 21 are needed')
+            countNote = plotContactWindow(tPlot, accMag, HS, MS)
 
             plt.title(slp + ': ' + countNote)
             plt.xlabel('Time (s)')

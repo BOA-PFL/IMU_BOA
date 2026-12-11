@@ -26,6 +26,7 @@ import scipy.signal as sig
 from IMUFunctions import align_fuse_extract_IMU, findRotToLab
 from IMUFunctions import indexFilesByTrial, estIMU_FC_MS_running
 from IMUFunctions import askDataCheck, loadProcessingDecisions, saveProcessingDecision
+from IMUFunctions import plotContactWindow
 from scipy.signal import argrelextrema
 
 
@@ -581,21 +582,7 @@ for ii, fName in enumerate(Lentries_foot):
 
             plt.figure(103)
             plt.clf()
-            plt.plot(tPlot, accMag, color = '0.7', label = 'acceleration magnitude')
-            plt.plot(tPlot[HS], accMag[HS], 'bs', label = 'foot contact')
-            plt.plot(tPlot[MS], accMag[MS], 'rx', label = 'mid-stance')
-
-            # The entropy is computed from the first 20 strides only, so the window
-            # actually used is shaded. Contacts outside it are not worth rejecting
-            # a trial over, and a trial short of 21 contacts cannot be processed
-            # at all, which is worth seeing rather than hitting as an exception
-            if len(HS) > 20:
-                plt.axvspan(tPlot[HS[0]], tPlot[HS[20]], color = 'C2', alpha = 0.15,
-                            label = 'the 20 strides used')
-                windowNote = str(len(HS)) + ' contacts found'
-            else:
-                windowNote = ('ONLY ' + str(len(HS)) +
-                              ' contacts found, 21 are needed for 20 strides')
+            windowNote = plotContactWindow(tPlot, accMag, HS, MS)
 
             plt.legend(fontsize = 8)
             plt.xlabel('Time (s)')

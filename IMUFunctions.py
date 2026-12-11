@@ -809,6 +809,101 @@ def align_fuse_extract_IMU(LGdat, HGdat):
 
     return [LGtime,acc,gyr]
 
+def plotContactWindow(t, accMag, HS, MS, nUsed = 21, padStrides = 1.5):
+    """
+    Draw the contacts feeding a windowed calculation, zoomed to that window.
+
+    Only the first nUsed contacts of a section reach a calculation that runs
+    over a fixed number of strides. On a trail recording that is twenty
+    strides out of four hundred: about ten seconds at the start of a section
+    that can run for ten minutes. Drawing the whole section leaves the part
+    being judged a few pixels wide, and the axes scaled by impact spikes far
+    outside it, so the check cannot be made.
+
+    The view is therefore cut to the window itself with a stride or so of
+    context on each side. Contacts beyond the window are still drawn where
+    they fall inside the view, faintly: they are what the window ends against,
+    but a ragged detection later in the section does not affect the result and
+    is not a reason to reject the trial.
+
+    Draws into the current axes, so the caller owns the figure and any
+    subplot layout.
+
+    Parameters
+    ----------
+    t : numpy array
+        time (sec), same length as accMag
+    accMag : numpy array
+        acceleration magnitude, or any signal the contacts sit on
+    HS : numpy array
+        every contact index the detector found, in order
+    MS : numpy array
+        every mid-stance index
+    nUsed : int
+        how many contacts the calculation consumes. The default 21 is the 20
+        strides the sample entropy scripts use
+    padStrides : float
+        context to keep either side of the window, in strides
+
+    Returns
+    -------
+    countNote : str
+        A short description of what was found, for the caller's title. It
+        says so plainly when there are too few contacts to fill the window
+
+    """
+    usedHS = HS[:nUsed]
+    spareHS = HS[nUsed:]
+
+    if len(usedHS) > 0:
+        lastUsed = usedHS[-1]
+        usedMS = MS[MS <= lastUsed]
+    else:
+        lastUsed = 0
+        usedMS = MS[:0]
+
+    # The pad is measured in strides rather than seconds or samples, so it
+    # does not need to know the collection rate or the athlete's cadence
+    if len(usedHS) > 1:
+        strideSamples = int(np.median(np.diff(usedHS)))
+    else:
+        strideSamples = int(len(t)/20)
+
+    padSamples = int(padStrides*strideSamples)
+
+    if len(usedHS) > 0:
+        viewStart = max(usedHS[0] - padSamples, 0)
+        viewEnd = min(lastUsed + padSamples, len(t)-1)
+    else:
+        viewStart = 0
+        viewEnd = len(t)-1
+
+    inView = (spareHS >= viewStart)*(spareHS <= viewEnd)
+    shownHS = spareHS[inView]
+
+    plt.plot(t[viewStart:viewEnd+1], accMag[viewStart:viewEnd+1],
+             color = '0.8', label = 'acceleration magnitude')
+    plt.plot(t[shownHS], accMag[shownHS], 'x', color = '0.6',
+             label = 'contacts not used')
+    plt.plot(t[usedHS], accMag[usedHS], 'bs', markersize = 4,
+             label = 'contacts used')
+    plt.plot(t[usedMS], accMag[usedMS], 'rx', label = 'mid-stance')
+
+    if len(HS) >= nUsed:
+        plt.axvspan(t[usedHS[0]], t[lastUsed], color = 'C2', alpha = 0.12)
+        windowSec = t[lastUsed] - t[usedHS[0]]
+        countNote = (str(len(HS)) + ' contacts, window ' +
+                     str(round(windowSec,1)) + ' s')
+    elif len(HS) == 0:
+        countNote = 'NO contacts found'
+    else:
+        countNote = ('ONLY ' + str(len(HS)) + ' contacts, ' +
+                     str(nUsed) + ' are needed')
+
+    plt.xlim(t[viewStart], t[viewEnd])
+
+    return(countNote)
+
 def estIMU_FC_MS_running(acc, gyr, t, HS_thresh):
     """
     Detect foot contact and mid-stance from a foot-mounted IMU, RUNNING.
