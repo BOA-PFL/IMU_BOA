@@ -22,6 +22,9 @@ import sys
 import math
 import scipy
 import scipy.signal as sig
+
+from IMUFunctions import align_fuse_extract_IMU, findRotToLab
+from IMUFunctions import indexFilesByTrial
 from scipy.signal import argrelextrema
 
 
@@ -223,86 +226,7 @@ def computeEntropySet(signals, use_kdtree, n_threads):
             entropies = list(pool.map(entropyFun, signals))
     return entropies
 
-
-def align_fuse_extract_IMU(LGdat,HGdat):
-    """
-    Function to align, fuse, and extract all IMU information
-    
-    The high-g accelerometer is interpolated to the low-g accelerometer using
-    the UNIX time-stamps in the innate files. The two accelerometers are then
-    aligned using a cross correlation. Typically this results in a 1 frame
-    phase shift
-
-    Parameters
-    ----------
-    LGdat : dataframe
-        low-g data frame that is extracted as raw data from Capture.U. This
-        dataframe contains both the low-g accelerometer and the gyroscope.
-    HGdat : dataframe
-        low-g data frame that is extracted as raw data from Capture.U.
-
-    Returns
-    -------
-    LGtime : numpy array (Nx1)
-        time (UNIX) from the low-g file
-    acc : numpy array (Nx3)
-        X,Y,Z fused (between low-g and high-g) acceleration from the IMU
-    gyr : numpy array (Nx3)
-        X,Y,Z gyroscope from the IMU
-
-    """
-    # LGdat: low-g dataframe (contains accelerometer and gyroscope)
-    # HGdat: high-g data frame (contains only accelerometer)
-    
-    # Need to align the data
-    # 1: get the data collection frequency from the low-g acclerometer
-    
-   
-    acc_lg = np.array(LGdat.iloc[:,2:5])
-    gyr = np.array(LGdat.iloc[:,5:])
-    
-    dum = np.array(HGdat.iloc[:,2:])
-    
-    HGtime = np.array(HGdat.iloc[:,0])
-    LGtime = np.array(LGdat.iloc[:,0])
-    
-    idx = (LGtime < np.max(HGtime))*(LGtime > np.min(HGtime))
-    LGtime = LGtime[idx]
-    acc_lg = acc_lg[idx,:]
-    gyr = gyr[idx,:]
-    
-    # Create an empty array to fill with the resampled/downsampled high-g acceleration    
-    resamp_HG = np.zeros([len(LGtime),3])
-        
-    for jj in range(3):
-        f = scipy.interpolate.interp1d(HGtime,dum[:,jj])
-        resamp_HG[:,jj] = f(LGtime)
-        
-    # Cross-correlate the y-components
-    corr_arr = sig.correlate(acc_lg[:,1],resamp_HG[:,1],mode='full')
-    lags = sig.correlation_lags(len(acc_lg[:,1]),len(resamp_HG[:,1]),mode='full')
-    lag = lags[np.argmax(corr_arr)]
-    
-    if lag > 0:
-        LGtime = LGtime[lag:]
-        gyr = gyr[lag:,:]
-        acc_lg = acc_lg[lag:,:]
-        resamp_HG = resamp_HG[:-lag,:]
-        
-    elif lag < 0:
-        LGtime = LGtime[:lag]
-        gyr = gyr[:lag,:]
-        acc_lg = acc_lg[:lag,:]
-        resamp_HG = resamp_HG[-lag:,:]
-    
-    acc = acc_lg
-    
-    # Find when the data is above/below 16G and replace with high-g accelerometer
-    for jj in range(3):
-        idx = np.abs(acc[:,jj]) > (9.81*16-0.1)
-        acc[idx,jj] = resamp_HG[idx,jj]
-    
-    return [LGtime,acc,gyr]
+# align_fuse_extract_IMU comes from IMUFunctions: it was a local copy of the same function
 
 def estIMU_HS_MS(acc,gyr,t,HS_thresh):
     """
@@ -360,50 +284,7 @@ def estIMU_HS_MS(acc,gyr,t,HS_thresh):
         
     
     return [HS,MS]
-
-def findRotToLab(accel_vec):
-    """
-    Function to find the rotation of the foot flat acceleration vector to the 
-    defined lab gravity coordinate system.
-
-    Parameters
-    ----------
-    accel_vec : numpy array
-        3x1 vector of the x,y,z acceleration at foot flat
-
-    Returns
-    -------
-    theta : numpy array
-        3x1 vector for the rotation from the foot flat acceleration to the lab
-        coordinate system
-
-    """
-    iGvec = accel_vec
-    iGvec = iGvec/np.linalg.norm(iGvec)
-    # Define the lab coordinate system gravity vector
-    lab_Gvec = np.array([1,0,0]).T
-    #______________________________________________________________________
-    # Compute the rotation matrix
-    C = np.cross(lab_Gvec,iGvec)
-    D = np.dot(lab_Gvec,iGvec)
-    Z = np.array([[0,-C[2],C[1]],[C[2],0,-C[0]],[-C[1],C[0],0]])
-    # Note: test the rotation matrix (R) that the norm of the colums and the rows is 1
-    R = np.eye(3)+Z+(Z@Z)*(1-D)/np.linalg.norm(C)**2
-    # Compute the rotation angles
-    theta = np.zeros(3) # Preallocate
-    theta[1] = arctan2(-R[2,0],np.sqrt(R[0,0]**2+R[1,0]**2))
-    # Conditional statement in case theta[1] is +/- 90 deg (pi/2 rad)
-    if theta[1] == np.pi/2:
-        theta[2] = 0
-        theta[0] = arctan2(R[0,1],R[1,1])
-    elif theta[1] == -np.pi/2:
-        theta[2] = 0
-        theta[0] = -arctan2(R[0,1],R[1,1])
-    else: 
-        theta[2] = arctan2(R[1,0]/cos(theta[1]),R[0,0]/cos(theta[1]))
-        theta[0] = arctan2(R[2,1]/cos(theta[1]),R[2,2]/cos(theta[1]))
-    theta = theta*180/np.pi
-    return theta
+# findRotToLab comes from IMUFunctions: it was a local copy of the same function
 
 def rot2gravity(timeseries, HS, MS, GS):
     """
@@ -596,6 +477,16 @@ Hentries_foot = [fName for fName in os.listdir(fPath) if fName.endswith('highg.c
 Lentries_foot = [fName for fName in os.listdir(fPath) if fName.endswith('lowg.csv') and fName.count('04116')]
 
 
+# The partner files for each trial, looked up by the trial name rather
+# than by position. Reading Hentries[ii] beside Lentries[ii] is only
+# correct while both lists hold the same trials in the same order: one
+# missing file shifts every trial after it, and the script then fuses
+# one trial's low-g with another trial's high-g without complaint
+highBy_foot = indexFilesByTrial(Hentries_foot)
+highBy_pelvis = indexFilesByTrial(Hentries_pelvis)
+lowBy_pelvis = indexFilesByTrial(Lentries_pelvis)
+
+
 
 # Preallocate variables
 oSubject = []
@@ -611,6 +502,17 @@ sampEntZ_pel = []
 badFileList = []
 
 for ii, fName in enumerate(Lentries_foot):
+    trialStem = fName.split('_TS-')[0]
+    fileHigh_foot = highBy_foot.get(trialStem, '')
+    fileHigh_pelvis = highBy_pelvis.get(trialStem, '')
+    fileLow_pelvis = lowBy_pelvis.get(trialStem, '')
+
+    # A trial missing one of its files is named and skipped, never
+    # quietly processed against another trial's data
+    if fileHigh_foot == '' or fileHigh_pelvis == '' or fileLow_pelvis == '':
+        print(trialStem + ' is missing one of its IMU files, skipping')
+        continue
+
     
     # Clear the previous trial's cyclic detections. They are assigned
     # inside conditionals, so a trial that skips a detection would keep
@@ -631,11 +533,11 @@ for ii, fName in enumerate(Lentries_foot):
         
        
         # Load the trials here
-        Ldf_pel = pd.read_csv(fPath + Lentries_pelvis[ii],sep=',', header = 0)
-        Hdf_pel = pd.read_csv(fPath + Hentries_pelvis[ii],sep=',', header = 0)
+        Ldf_pel = pd.read_csv(fPath + fileLow_pelvis,sep=',', header = 0)
+        Hdf_pel = pd.read_csv(fPath + fileHigh_pelvis,sep=',', header = 0)
         
-        Ldf_foot = pd.read_csv(fPath + Lentries_foot[ii],sep=',', header = 0)
-        Hdf_foot = pd.read_csv(fPath + Hentries_foot[ii],sep=',', header = 0)
+        Ldf_foot = pd.read_csv(fPath + fName,sep=',', header = 0)
+        Hdf_foot = pd.read_csv(fPath + fileHigh_foot,sep=',', header = 0)
         
         [IMUtime_foot, iacc_foot, igyr_foot] = align_fuse_extract_IMU(Ldf_foot, Hdf_foot)
         [IMUtime_pel,iacc_pel,igyr_pel] = align_fuse_extract_IMU(Ldf_pel,Hdf_pel)
@@ -764,7 +666,7 @@ if len(badFileList) > 0:
 
 outfileName = fPath + '0_CompiledSampleEntropy_Rotated.csv'
 if save_on == 1:
+    # Note: written fresh each run, never appended. Appending duplicates every
+    # row when a study is re-processed after more data has been collected.
     outcomes.to_csv(outfileName, header=True, index = False)
-elif save_on == 2:
-    outcomes.to_csv(outfileName, mode='a', header=False, index = False)
         

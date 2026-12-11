@@ -138,6 +138,57 @@ def pairIMUfilesByTrial(entries, serials):
 
     return([trialStems, trialFiles])
 
+def indexFilesByTrial(entries):
+    """
+    Key a list of IMU files by trial name, so one can be looked up.
+
+    A trial is usually written as several files - a low-g and a high-g file
+    per sensor, and one sensor per body location. Scripts routinely walk one
+    of those lists and read the others at the same POSITION, which is only
+    correct while every list holds the same trials in the same order. One
+    missing or extra file shifts every trial after it, and the script then
+    fuses one trial's low-g with another trial's high-g without complaint.
+
+    Looking a file up by the trial's name cannot do that. A trial missing its
+    partner file is reported by name instead of silently borrowing another
+    trial's.
+
+    Note that this keys ONE list, so pass the high-g and the low-g files
+    separately. pairIMUfilesByTrial groups several SENSORS of one trial and
+    expects a single file per sensor, which is a different job.
+
+    Parameters
+    ----------
+    entries : list
+        File names, all of one kind, e.g. every low-g file for one sensor
+
+    Returns
+    -------
+    byTrial : dict
+        Trial name with the serial block removed -> file name. A trial with
+        more than one matching file is mapped to '', since there is no way to
+        tell which was meant
+
+    """
+    byTrial = {}
+
+    for ii in range(len(entries)):
+        fName = entries[ii]
+
+        if '_TS-' not in fName:
+            print('No serial block in ' + fName + ', leaving it out')
+            continue
+
+        trialStem = fName.split('_TS-')[0]
+
+        if trialStem in byTrial:
+            print('More than one file for ' + trialStem + ', so none is used')
+            byTrial[trialStem] = ''
+        else:
+            byTrial[trialStem] = fName
+
+    return(byTrial)
+
 def windowToIndices(rawTime, trialWindow):
     """
     Map a trial window given in absolute time onto one sensor's own samples.
