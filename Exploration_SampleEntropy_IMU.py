@@ -28,9 +28,22 @@ from IMUFunctions import indexFilesByTrial, estIMU_FC_MS_running
 from IMUFunctions import askDataCheck, loadProcessingDecisions, saveProcessingDecision
 from scipy.signal import argrelextrema
 
+oPath = 'Z:/Testing Segments/Outdoor/TrailRunning/2024/EH_TrailStability3_Mech_July24/'
 
+fPath = oPath + 'IMU/'
 
+# The decisions recorded by previous runs of this script, so a trial
+# already judged is not put up for review a second time
+scriptName = 'SampleEntropy_IMU'
+decisions = loadProcessingDecisions(fPath, scriptName)
 
+GPStiming = pd.read_csv(oPath + 'GPS/0_CombinedGPS.csv')
+
+Hentries_pelvis = [fName for fName in os.listdir(fPath) if fName.endswith('highg.csv') and fName.count('04241') ]
+Lentries_pelvis = [fName for fName in os.listdir(fPath) if fName.endswith('lowg.csv') and fName.count('04241')]
+
+Hentries_foot = [fName for fName in os.listdir(fPath) if fName.endswith('highg.csv') and fName.count('04116') ]
+Lentries_foot = [fName for fName in os.listdir(fPath) if fName.endswith('lowg.csv') and fName.count('04116')]
 
 save_on = 1
 
@@ -320,27 +333,6 @@ def rot2gravity(timeseries, HS, MS, GS):
         # the ORIGINAL unrotated signal - despite the output being named
         # Rotated. The pelvis function never had this problem.
         timeseries[HS[jj]:HS[jjn],4:7] = acc_stride_plus_LCS
-        
-        #rotatedAccDat.append(acc_stride_plus_LCS)
-    
-    
-        # The written out loop for the rotation is as follows:
-        # acc_stride_plus_LCS = np.zeros([len(acc_stride_plus),3])
-        # for kk,ang in enumerate(theta):
-        #     # Create the rotation matrix
-        #     rotZ = np.array([[cos(ang[2]),-sin(ang[2]),0],
-        #                     [sin(ang[2]),cos(ang[2]),0],
-        #                     [0,0,1]])
-        #     rotY = np.array([[cos(ang[1]),0,sin(ang[1])],
-        #                     [0,1,0],
-        #                     [-np.sin(ang[1]),0,cos(ang[1])]])
-        #     rotX = np.array([[1,0,0],
-        #                     [0,cos(ang[0]),-sin(ang[0])],
-        #                     [0,sin(ang[0]),cos(ang[0])]])
-            
-        #     rot = rotZ @ rotX @ rotY
-        #     acc_stride_plus_LCS[kk,:] = (rot @ acc_stride_plus[kk,:].T).T-np.array([9.81,0,0])
-    
     
     return timeseries
 
@@ -361,17 +353,13 @@ def rot2gravity_pel(timeseries):
         coordinate system
 
     """
-    #timeseries = pelvis
-    
-      
-    
     meanAccel = np.mean(timeseries[:,4:7], axis = 0)/np.mean(np.linalg.norm(timeseries[:, 4:7], axis = 1)).T # Mean acceleration over whole trial gives mean orientation (assuming the subject starts and finishes the trial with the same acceleration - we do this by having them stand still when we start and stop recording) 
     
     
     # Rotation to the gravity vector: provides average pelvis orientation through trial 
     thetai = findRotToLab(meanAccel) ### Do we need to divide by the norm?
         
-        # Integrate and linearly correct the gyroscope
+    # Integrate and linearly correct the gyroscope
     theta = cumtrapz(timeseries[:, 1:4],timeseries[:, 0],initial=0,axis=0) # This gives the DIFFERENCE from average orientation of the pelvis IMU
                                                                                                       
     # Linear correction
@@ -393,45 +381,7 @@ def rot2gravity_pel(timeseries):
     
     timeseries[:,4:7] = newacc
     
-    
-        # The written out loop for the rotation is as follows:
-        # newacc = np.zeros([len(timeseries),3])
-        # for kk,ang in enumerate(theta):
-        #     # Create the rotation matrix
-        #     rotZ = np.array([[cos(ang[2]),-sin(ang[2]),0],
-        #                     [sin(ang[2]),cos(ang[2]),0],
-        #                     [0,0,1]])
-        #     rotY = np.array([[cos(ang[1]),0,sin(ang[1])],
-        #                     [0,1,0],
-        #                     [-np.sin(ang[1]),0,cos(ang[1])]])
-        #     rotX = np.array([[1,0,0],
-        #                     [0,cos(ang[0]),-sin(ang[0])],
-        #                     [0,sin(ang[0]),cos(ang[0])]])
-            
-        #     rot = rotZ @ rotX @ rotY
-        #     newacc[kk,:] = (rot @ timeseris[kk,4:7].T).T-np.array([9.81,0,0])
-    
-    
     return timeseries
-
-### Import mocap data (for example)
-
-
-fPath = 'C:/Users/Kate.Harrison/Boa Technology Inc/PFL Team - General/Testing Segments/EndurancePerformance/EH_Trail_TrailStability3_Mech_July24/IMU/'
-
-# The decisions recorded by previous runs of this script, so a trial
-# already judged is not put up for review a second time
-scriptName = 'SampleEntropy_IMU'
-decisions = loadProcessingDecisions(fPath, scriptName)
-
-GPStiming = pd.read_csv('C:/Users/Kate.Harrison/Boa Technology Inc/PFL Team - General/Testing Segments/EndurancePerformance/EH_Trail_TrailStability3_Mech_July24/GPS/0_CombinedGPS.csv')
-
-Hentries_pelvis = [fName for fName in os.listdir(fPath) if fName.endswith('highg.csv') and fName.count('04241') ]
-Lentries_pelvis = [fName for fName in os.listdir(fPath) if fName.endswith('lowg.csv') and fName.count('04241')]
-
-Hentries_foot = [fName for fName in os.listdir(fPath) if fName.endswith('highg.csv') and fName.count('04116') ]
-Lentries_foot = [fName for fName in os.listdir(fPath) if fName.endswith('lowg.csv') and fName.count('04116')]
-
 
 # The partner files for each trial, looked up by the trial name rather
 # than by position. Reading Hentries[ii] beside Lentries[ii] is only
@@ -441,8 +391,6 @@ Lentries_foot = [fName for fName in os.listdir(fPath) if fName.endswith('lowg.cs
 highBy_foot = indexFilesByTrial(Hentries_foot)
 highBy_pelvis = indexFilesByTrial(Hentries_pelvis)
 lowBy_pelvis = indexFilesByTrial(Lentries_pelvis)
-
-
 
 # Preallocate variables
 oSubject = []
@@ -486,10 +434,6 @@ for ii, fName in enumerate(Lentries_foot):
     HS_t = []
 
     try:
-        # ii = 11
-        # fName = Lentries_foot[ii]
-        
-        
         sub = fName.split('-')[1]
         conf = fName.split('-')[2]
         trial = fName.split('-')[3].split('_')[0]
@@ -565,90 +509,124 @@ for ii, fName in enumerate(Lentries_foot):
         # recovered it afterwards with np.array_equiv against each of the three
         # arrays, which compares every element and would mislabel a section if
         # two ever happened to match.
+        # Contacts are estimated for all three sections first and held, rather
+        # than judged one section at a time. A trial is one decision: asking
+        # three times per trial would ask the same question three times and
+        # leave no single answer to record against the trial name.
+        sectionResults = []
+
         for slp, section in [('up', up), ('flat', flat), ('down', down)]:
-            
             #section = down
-            
-            
-            
-                       
             [HS, MS] = estIMU_FC_MS_running(section[:,4:], section[:,1:4], section[:,0], 1e8)
             HS_t = section[HS, 0]
             GS = np.where((np.diff(HS) > 0.5)*(np.diff(HS_t) < 1.5))[0]
 
-            # The data check sits HERE, on the contact detection, and not after the
-            # entropy. Sample entropy is almost the whole runtime of this script, so a
-            # trial rejected at this point costs next to nothing, while the same trial
-            # rejected further down has already been paid for in full. Placing the
-            # check before the expensive step is what keeps the speed-up worth having
-            answer = True # Defaulting to true: in case data_check is 0
+            sectionResults.append([slp, section, HS, MS, GS])
 
-            if priorDecision == 'good' and data_check == 1:
-                print('   Previously accepted, not asking again: ' + trialStem)
-            elif data_check >= 1:
-                accMag = np.linalg.norm(section[:,4:], axis = 1)
-                tPlot = section[:,0]
+        # The check sits between the two loops on purpose: after every contact
+        # is known, so the whole trial can be seen at once, but before any
+        # entropy is computed, so a rejected trial costs only the detection
+        answer = True # Defaulting to true: in case data_check is 0
 
-                plt.figure(103)
-                plt.clf()
-                plt.plot(tPlot, accMag, color = '0.7', label = 'acceleration magnitude')
-                plt.plot(tPlot[HS], accMag[HS], 'bs', label = 'foot contact')
-                plt.plot(tPlot[MS], accMag[MS], 'rx', label = 'mid-stance')
+        if priorDecision == 'good' and data_check == 1:
+            print('   Previously accepted, not asking again: ' + trialStem)
+        elif data_check >= 1:
+            plt.figure(103, figsize = (14, 4))
+            plt.clf()
 
-                # The entropy is computed from the first 20 strides only, so the window
-                # actually used is shaded. Contacts outside it are not worth rejecting
-                # a trial over, and a trial short of 21 contacts cannot be processed
-                # at all, which is worth seeing rather than hitting as an exception
-                if len(HS) > 20:
-                    plt.axvspan(tPlot[HS[0]], tPlot[HS[20]], color = 'C2', alpha = 0.15,
-                                label = 'the 20 strides used')
-                    windowNote = str(len(HS)) + ' contacts found'
+            for jj in range(len(sectionResults)):
+                slp = sectionResults[jj][0]
+                section = sectionResults[jj][1]
+                HS = sectionResults[jj][2]
+                MS = sectionResults[jj][3]
+
+                tPlot = section[:, 0]
+                accMag = np.linalg.norm(section[:, 4:7], axis = 1)
+
+                # Only the first 21 contacts, the 20 strides, reach the entropy.
+                # They are drawn solid and everything after them faintly, so a
+                # ragged detection late in a section is not mistaken for a
+                # reason to throw the trial away
+                usedHS = HS[:21]
+                spareHS = HS[21:]
+
+                # A section the detector found nothing in still has to draw.
+                # An empty panel is precisely what this check exists to show,
+                # so it must not be the thing that throws
+                if len(usedHS) > 0:
+                    lastUsed = usedHS[-1]
+                    usedMS = MS[MS <= lastUsed]
                 else:
-                    windowNote = ('ONLY ' + str(len(HS)) +
-                                  ' contacts found, 21 are needed for 20 strides')
+                    usedMS = MS[:0]
 
-                plt.legend(fontsize = 8)
+                plt.subplot(1, 3, jj+1)
+                plt.plot(tPlot, accMag, color = '0.8', label = 'acceleration magnitude')
+                plt.plot(tPlot[spareHS], accMag[spareHS], 'x', color = '0.6',
+                         label = 'contacts not used')
+                plt.plot(tPlot[usedHS], accMag[usedHS], 'bs', markersize = 4,
+                         label = 'contacts used for entropy')
+                plt.plot(tPlot[usedMS], accMag[usedMS], 'rx',
+                         label = 'mid-stance')
+
+                if len(HS) > 20:
+                    plt.axvspan(tPlot[usedHS[0]], tPlot[usedHS[-1]], color = 'C2',
+                                alpha = 0.12)
+                    countNote = str(len(HS)) + ' contacts'
+                elif len(HS) == 0:
+                    countNote = 'NO contacts found'
+                else:
+                    countNote = ('ONLY ' + str(len(HS)) +
+                                 ' contacts, 21 are needed')
+
+                plt.title(slp + ': ' + countNote)
                 plt.xlabel('Time (s)')
-                plt.ylabel('Acceleration (m/s^2)')
-                plt.title(trialStem + '\n' + windowNote)
-                plt.tight_layout()
+                if jj == 0:
+                    plt.ylabel('Acceleration (m/s^2)')
+                    plt.legend(fontsize = 7)
 
-                # Drawn before the dialog opens, so the window is not blank behind
-                # the question
-                plt.show(block = False)
-                plt.pause(0.1)
+            plt.suptitle(trialStem)
+            plt.tight_layout()
 
-                answer = askDataCheck()
+            # Drawn before the dialog opens, so the window is not blank behind
+            # the question
+            plt.show(block = False)
+            plt.pause(0.1)
 
-                # Record the decision straight away, inside the loop, so a run that
-                # fails later keeps every decision made so far
-                if answer is not None and (priorDecision == '' or data_check == 2):
-                    if answer == False:
-                        saveProcessingDecision(fPath, scriptName, trialStem, 'bad',
-                                               Subject=sub, Config=conf,
-                                               reason='rejected at the contact detection check')
-                    else:
-                        saveProcessingDecision(fPath, scriptName, trialStem, 'good',
-                                               Subject=sub, Config=conf)
+            answer = askDataCheck()
 
-            # A rejected trial stops before the entropy is computed. An answer of None
-            # means the dialog was closed rather than answered, so nothing is recorded
-            # and the trial is simply left for the next run
-            if answer == False:
-                print('   Rejected at the contact check, no entropy computed')
-                continue
-            if answer is None:
-                print('   Check was interrupted, no entropy computed')
-                continue
+            # Record the decision straight away, inside the loop, so a run that
+            # fails later keeps every decision made so far
+            if answer is not None and (priorDecision == '' or data_check == 2):
+                if answer == False:
+                    saveProcessingDecision(fPath, scriptName, trialStem, 'bad',
+                                           Subject=sub, Config=conf,
+                                           reason='rejected at the contact detection check')
+                else:
+                    saveProcessingDecision(fPath, scriptName, trialStem, 'good',
+                                           Subject=sub, Config=conf)
 
-            
+        # A rejected trial stops before any entropy is computed, and takes all
+        # three sections with it: the decision is recorded against the trial.
+        # An answer of None means the dialog was closed rather than answered,
+        # so nothing is recorded and the trial is left for the next run
+        if answer == False:
+            print('   Rejected at the contact check, no entropy computed')
+            continue
+        if answer is None:
+            print('   Check was interrupted, no entropy computed')
+            continue
+
+        for jj in range(len(sectionResults)):
+            slp = sectionResults[jj][0]
+            section = sectionResults[jj][1]
+            HS = sectionResults[jj][2]
+            MS = sectionResults[jj][3]
+            GS = sectionResults[jj][4]
+
             section[:, :7] = rot2gravity(section[:, :7], HS, MS, GS)
-             
+
             dat20 = section[HS[0]:HS[20]+1, :]
-            
-            #plt.figure()
-            #plt.plot(dat20[:, 4])
-            
+
             # Foot is columns 4:7, pelvis 11:14. Kept in this order so the
             # six results come back matching the six output lists below.
             signals = [dat20[:, 4], dat20[:, 5], dat20[:, 6],
