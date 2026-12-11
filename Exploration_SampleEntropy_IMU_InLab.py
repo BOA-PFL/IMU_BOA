@@ -24,7 +24,8 @@ import scipy
 import scipy.signal as sig
 
 from IMUFunctions import align_fuse_extract_IMU, findRotToLab
-from IMUFunctions import indexFilesByTrial
+from IMUFunctions import indexFilesByTrial, estIMU_FC_MS_running
+from IMUFunctions import askDataCheck, loadProcessingDecisions, saveProcessingDecision
 from scipy.signal import argrelextrema
 
 
@@ -32,6 +33,12 @@ from scipy.signal import argrelextrema
 
 
 save_on = 1
+
+# 0 = no data check, nothing is asked or recorded
+# 1 = ask only about trials with no recorded decision (the normal setting)
+# 2 = re-review EVERY trial, including ones previously rejected. Use after
+#     changing processing, when earlier decisions may no longer hold
+data_check = 1
 
 use_kdtree = 1          # 1 = KD-tree sample entropy, 0 = nolds
 n_threads = 1           # 1 = plain serial loop (see the debugging note below)
@@ -227,63 +234,7 @@ def computeEntropySet(signals, use_kdtree, n_threads):
     return entropies
 
 # align_fuse_extract_IMU comes from IMUFunctions: it was a local copy of the same function
-
-def estIMU_HS_MS(acc,gyr,t,HS_thresh):
-    """
-    Function to estimate heel-strike and mid-stance indices from the IMU
-
-    Parameters
-    ----------
-    acc : numpy array (Nx3)
-        X,Y,Z acceleration from the IMU
-    gyr : numpy array (Nx3)
-        X,Y,Z gyroscope from the IMU
-    t : numpy array (Nx1)
-        time (seconds)
-    thresh : float/int
-        threshold for detecting when heel strikes (foot contacts)
-
-    Returns
-    -------
-    HS : list
-        Heel-strike (foot contact events) indices
-    MS : list
-        Mid-stance indices
-
-    """
-    
-    HS_sig = (np.gradient(np.linalg.norm(acc,axis=1),t))**2
-    gyr_energy = (np.linalg.norm(gyr,axis=1))**2
-    # Create a midstance detection signal
-    idx = np.linalg.norm(acc,axis = 1) > 2.5*9.81 # Only want values above 2g as they will be excluded, may need to reduce this threshold
-    MS_sig = gyr_energy
-    MS_sig[idx] = 1e6
-    
-    
-    window = 200
-    jj = 200
-    
-    HS = []
-    # MS = []
-    
-    while jj < len(HS_sig)-1000:
-        if HS_sig[jj] > HS_thresh:
-            # Find the maximum
-            HS_idx = np.argmin(acc[jj-window:jj+window,0])
-            HS.append(jj-window+HS_idx)
-            jj = jj+500
-        jj = jj+1
-            
-    # Compute the mid-stance indicies
-    MS = np.array([(np.argmin(MS_sig[HS[jj]+10:HS[jj]+int((HS[jj+1]-HS[jj])*0.2)])+HS[jj]+10)  for jj in range(len(HS)-1)]) 
-    # MS = []
-    # for jj in range(len(HS)-1):
-    #     print(jj)
-    #     MS.append(np.argmin(MS_sig[HS[jj]+10:HS[jj]+int((HS[jj+1]-HS[jj])*0.2)])+HS[jj]+10)
-    HS = np.array(HS[:-1])
-        
-    
-    return [HS,MS]
+# estIMU_FC_MS_running comes from IMUFunctions: it was a local copy, under its old name estIMU_HS_MS
 # findRotToLab comes from IMUFunctions: it was a local copy of the same function
 
 
@@ -505,6 +456,11 @@ def intp_strides(var,landings):
 
 fPath = 'C:/Users/Kate.Harrison/Boa Technology Inc/PFL Team - General/Testing Segments/WorkWear_Performance/EH_Workwear_PFSLiteI_Perf_Aug24/IMU/'
 
+# The decisions recorded by previous runs of this script, so a trial
+# already judged is not put up for review a second time
+scriptName = 'SampleEntropy_IMU_InLab'
+decisions = loadProcessingDecisions(fPath, scriptName)
+
 
 
 Hentries_foot = [fName for fName in os.listdir(fPath) if fName.endswith('highg.csv') and fName.count('03391')]
@@ -540,6 +496,13 @@ for ii, fName in enumerate(Lentries_foot):
     # quietly processed against another trial's data
     if fileHigh_foot == '':
         print(trialStem + ' is missing one of its IMU files, skipping')
+        continue
+
+    # A trial rejected in a previous run is skipped even if someone has moved
+    # its files back into the main folder: the decision governs, not the folder
+    priorDecision = decisions.get(trialStem, '')
+    if priorDecision == 'bad' and data_check != 2:
+        print('   Previously excluded, skipping: ' + trialStem)
         continue
 
     
@@ -603,9 +566,75 @@ for ii, fName in enumerate(Lentries_foot):
             # sampEntZ_pel = []
                     
                        
-            [HS, MS] = estIMU_HS_MS(iacc_foot, igyr_foot, IMUtime_foot, 1e8)
+            [HS, MS] = estIMU_FC_MS_running(iacc_foot, igyr_foot, IMUtime_foot, 1e8)
             HS_t = IMUtime_foot[HS]
             GS = np.where((np.diff(HS) > 0.5)*(np.diff(HS_t) < 1.5))[0]
+
+            # The data check sits HERE, on the contact detection, and not after the
+            # entropy. Sample entropy is almost the whole runtime of this script, so a
+            # trial rejected at this point costs next to nothing, while the same trial
+            # rejected further down has already been paid for in full. Placing the
+            # check before the expensive step is what keeps the speed-up worth having
+            answer = True # Defaulting to true: in case data_check is 0
+
+            if priorDecision == 'good' and data_check == 1:
+                print('   Previously accepted, not asking again: ' + trialStem)
+            elif data_check >= 1:
+                accMag = np.linalg.norm(iacc_foot, axis = 1)
+                tPlot = IMUtime_foot
+
+                plt.figure(103)
+                plt.clf()
+                plt.plot(tPlot, accMag, color = '0.7', label = 'acceleration magnitude')
+                plt.plot(tPlot[HS], accMag[HS], 'bs', label = 'foot contact')
+                plt.plot(tPlot[MS], accMag[MS], 'rx', label = 'mid-stance')
+
+                # The entropy is computed from the first 20 strides only, so the window
+                # actually used is shaded. Contacts outside it are not worth rejecting
+                # a trial over, and a trial short of 21 contacts cannot be processed
+                # at all, which is worth seeing rather than hitting as an exception
+                if len(HS) > 20:
+                    plt.axvspan(tPlot[HS[0]], tPlot[HS[20]], color = 'C2', alpha = 0.15,
+                                label = 'the 20 strides used')
+                    windowNote = str(len(HS)) + ' contacts found'
+                else:
+                    windowNote = ('ONLY ' + str(len(HS)) +
+                                  ' contacts found, 21 are needed for 20 strides')
+
+                plt.legend(fontsize = 8)
+                plt.xlabel('Time (s)')
+                plt.ylabel('Acceleration (m/s^2)')
+                plt.title(trialStem + '\n' + windowNote)
+                plt.tight_layout()
+
+                # Drawn before the dialog opens, so the window is not blank behind
+                # the question
+                plt.show(block = False)
+                plt.pause(0.1)
+
+                answer = askDataCheck()
+
+                # Record the decision straight away, inside the loop, so a run that
+                # fails later keeps every decision made so far
+                if answer is not None and (priorDecision == '' or data_check == 2):
+                    if answer == False:
+                        saveProcessingDecision(fPath, scriptName, trialStem, 'bad',
+                                               Subject=sub, Config=conf,
+                                               reason='rejected at the contact detection check')
+                    else:
+                        saveProcessingDecision(fPath, scriptName, trialStem, 'good',
+                                               Subject=sub, Config=conf)
+
+            # A rejected trial stops before the entropy is computed. An answer of None
+            # means the dialog was closed rather than answered, so nothing is recorded
+            # and the trial is simply left for the next run
+            if answer == False:
+                print('   Rejected at the contact check, no entropy computed')
+                continue
+            if answer is None:
+                print('   Check was interrupted, no entropy computed')
+                continue
+
             
             foot = np.concatenate((IMUtime_foot[:, None], igyr_foot, iacc_foot), axis = 1)
             # pelvis = np.concatenate((IMUtime_pel[:, None], igyr_pel, iacc_pel), axis = 1)
@@ -665,7 +694,7 @@ if len(badFileList) > 0:
         print('   ' + f)
 
 outfileName = fPath + '0_CompiledSampleEntropy_Rotated.csv'
-if save_on == 1:
+if save_on == 1 and data_check < 2:
     # Note: written fresh each run, never appended. Appending duplicates every
     # row when a study is re-processed after more data has been collected.
     outcomes.to_csv(outfileName, header=True, index = False)

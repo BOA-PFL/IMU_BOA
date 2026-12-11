@@ -809,6 +809,89 @@ def align_fuse_extract_IMU(LGdat, HGdat):
 
     return [LGtime,acc,gyr]
 
+def estIMU_FC_MS_running(acc, gyr, t, HS_thresh):
+    """
+    Detect foot contact and mid-stance from a foot-mounted IMU, RUNNING.
+
+    The suffix is load-bearing, exactly as it is on estIMU_FC_MS_walking.
+    These are two different detectors for two different gaits and neither has
+    been validated on the other's data. This one finds contact from a jerk
+    threshold the caller supplies and then takes the minimum of the fore-aft
+    acceleration nearby; the walking one adds a swing confirmation, a gyro
+    integral confirmation and a minimum gap, all tuned on treadmill walking.
+    Do not repoint a running script at the walking detector, or the reverse,
+    without validating it on that data first.
+
+    This was called estIMU_HS_MS and lived as a local copy in each script
+    that used it. Those copies had drifted: Validation_Trail/trailrun had
+    HS_thresh hard-coded to 5e8 rather than taking it as an argument, and
+    Performance_trailrun carries a different and more developed detector that
+    is deliberately NOT folded in here - it low-pass filters the acceleration,
+    refines contact on the vertical axis rather than the fore-aft one, and
+    requires a downward pre-contact velocity. Folding that in would change
+    every other script's detections, so it needs validating on its own.
+
+    Parameters
+    ----------
+    acc : numpy array (Nx3)
+        X,Y,Z acceleration from the IMU
+    gyr : numpy array (Nx3)
+        X,Y,Z gyroscope from the IMU
+    t : numpy array (Nx1)
+        time (sec)
+    HS_thresh : float
+        Squared-jerk threshold a candidate contact must exceed. There is no
+        default on purpose: it is collection-specific, and a silent default
+        is how a threshold tuned on one study ends up running on another
+
+    Returns
+    -------
+    HS : numpy array
+        Foot contact indices
+    MS : numpy array
+        Mid-stance indices
+
+    Notes
+    -----
+    The search windows below are in SAMPLES, not seconds: a 200 sample
+    half-window and a 500 sample refractory gap after each contact. At the
+    ~1125 Hz these sensors usually run that is about 0.18 s and 0.44 s, but
+    a file recorded at another rate silently changes what they mean, and
+    files at double rate do occur. Measure the rate before trusting these on
+    a new collection.
+
+    """
+    HS_sig = (np.gradient(np.linalg.norm(acc,axis=1),t))**2
+    gyr_energy = (np.linalg.norm(gyr,axis=1))**2
+
+    # Create a midstance detection signal. Copied rather than aliased: the
+    # line below writes into this array, and without the copy it would also
+    # overwrite gyr_energy, which is a trap for anyone who later reads it
+    MS_sig = gyr_energy.copy()
+
+    # Only want values above 2g as they will be excluded, may need to reduce
+    # this threshold
+    idx = np.linalg.norm(acc,axis = 1) > 2.5*9.81
+    MS_sig[idx] = 1e6
+
+    window = 200
+    jj = 200
+    HS = []
+
+    while jj < len(HS_sig)-1000:
+        if HS_sig[jj] > HS_thresh:
+            # Find the maximum
+            HS_idx = np.argmin(acc[jj-window:jj+window,0])
+            HS.append(jj-window+HS_idx)
+            jj = jj+500
+        jj = jj+1
+
+    # Compute the mid-stance indicies
+    MS = np.array([(np.argmin(MS_sig[HS[jj]+10:HS[jj]+int((HS[jj+1]-HS[jj])*0.2)])+HS[jj]+10)  for jj in range(len(HS)-1)])
+    HS = np.array(HS[:-1])
+
+    return([HS, MS])
+
 def estIMU_FC_MS_walking(acc, gyr, t,
               jerk_thresh=1e5,
               pre_swing_win=0.35,
