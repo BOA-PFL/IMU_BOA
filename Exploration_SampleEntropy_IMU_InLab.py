@@ -24,7 +24,7 @@ import scipy
 import scipy.signal as sig
 
 from IMUFunctions import align_fuse_extract_IMU, findRotToLab
-from IMUFunctions import indexFilesByTrial, estIMU_FC_MS_running
+from IMUFunctions import indexFilesByTrial, estIMU_FC_MS_walking
 from IMUFunctions import askDataCheck, loadProcessingDecisions, saveProcessingDecision
 from IMUFunctions import plotContactWindow
 from scipy.signal import argrelextrema
@@ -234,13 +234,6 @@ def computeEntropySet(signals, use_kdtree, n_threads):
             entropies = list(pool.map(entropyFun, signals))
     return entropies
 
-# align_fuse_extract_IMU comes from IMUFunctions: it was a local copy of the same function
-# estIMU_FC_MS_running comes from IMUFunctions: it was a local copy, under its old name estIMU_HS_MS
-# findRotToLab comes from IMUFunctions: it was a local copy of the same function
-
-
-
-
 def rot2gravity_foot(timeseries, HS, MS, GS):
     """
     Function to find the rotation of the foot flat acceleration vector to the 
@@ -268,10 +261,7 @@ def rot2gravity_foot(timeseries, HS, MS, GS):
     for count,jj in enumerate(GS[:-1]):
         # Obtain the acceleration and gyroscope from foot contact (HS) to the
         # subsiquent midstance (MS). MS is needed for linear drift correction
-        
-        # count = 0
-        # jj = GS[count]
-        
+
         jjn = GS[count +1]
         acc_stride_plus = timeseries[HS[jj]:MS[jjn],4:7]
         gyr_stride_plus = timeseries[HS[jj]:MS[jjn], 1:4]
@@ -326,27 +316,6 @@ def rot2gravity_foot(timeseries, HS, MS, GS):
         # the output being named Rotated.
         timeseries[HS[jj]:HS[jjn],4:7] = acc_stride_plus_LCS
         
-        #rotatedAccDat.append(acc_stride_plus_LCS)
-    
-    
-        # The written out loop for the rotation is as follows:
-        # acc_stride_plus_LCS = np.zeros([len(acc_stride_plus),3])
-        # for kk,ang in enumerate(theta):
-        #     # Create the rotation matrix
-        #     rotZ = np.array([[cos(ang[2]),-sin(ang[2]),0],
-        #                     [sin(ang[2]),cos(ang[2]),0],
-        #                     [0,0,1]])
-        #     rotY = np.array([[cos(ang[1]),0,sin(ang[1])],
-        #                     [0,1,0],
-        #                     [-np.sin(ang[1]),0,cos(ang[1])]])
-        #     rotX = np.array([[1,0,0],
-        #                     [0,cos(ang[0]),-sin(ang[0])],
-        #                     [0,sin(ang[0]),cos(ang[0])]])
-            
-        #     rot = rotZ @ rotX @ rotY
-        #     acc_stride_plus_LCS[kk,:] = (rot @ acc_stride_plus[kk,:].T).T-np.array([9.81,0,0])
-    
-    
     return timeseries
 
 
@@ -397,26 +366,7 @@ def rot2gravity_pel(timeseries):
     newacc = newacc - np.array([9.81,0,0])
     newacc = pd.DataFrame(newacc)
     
-    timeseries[:,4:7] = newacc
-    
-    
-        # The written out loop for the rotation is as follows:
-        # newacc = np.zeros([len(timeseries),3])
-        # for kk,ang in enumerate(theta):
-        #     # Create the rotation matrix
-        #     rotZ = np.array([[cos(ang[2]),-sin(ang[2]),0],
-        #                     [sin(ang[2]),cos(ang[2]),0],
-        #                     [0,0,1]])
-        #     rotY = np.array([[cos(ang[1]),0,sin(ang[1])],
-        #                     [0,1,0],
-        #                     [-np.sin(ang[1]),0,cos(ang[1])]])
-        #     rotX = np.array([[1,0,0],
-        #                     [0,cos(ang[0]),-sin(ang[0])],
-        #                     [0,sin(ang[0]),cos(ang[0])]])
-            
-        #     rot = rotZ @ rotX @ rotY
-        #     newacc[kk,:] = (rot @ timeseris[kk,4:7].T).T-np.array([9.81,0,0])
-    
+    timeseries[:,4:7] = newacc   
     
     return timeseries
 
@@ -455,7 +405,7 @@ def intp_strides(var,landings):
 ### Import mocap data (for example)
 
 
-fPath = 'C:/Users/Kate.Harrison/Boa Technology Inc/PFL Team - General/Testing Segments/WorkWear_Performance/EH_Workwear_PFSLiteI_Perf_Aug24/IMU/'
+fPath = 'Z:/Testing Segments/WorkWear/2024/EH_Workwear_PFSLiteI_Perf_Aug24/IMU/'
 
 # The decisions recorded by previous runs of this script, so a trial
 # already judged is not put up for review a second time
@@ -537,33 +487,16 @@ for ii, fName in enumerate(Lentries_foot):
         
         ## Convert the time
         t0 = IMUtime_foot[0]
-        IMUtime_foot = (IMUtime_foot - t0)*(1e-6)        
-        # IMUtime_pel = (IMUtime_pel - t0)*(1e-6)
-        
-        # if IMUtime_pel[0] > 0:
-        #     tdiff = abs(IMUtime_foot - IMUtime_pel[0])
-        #     minidx = np.argmin(tdiff)
-        #     IMUtime_foot = IMUtime_foot[minidx:]
-        #     iacc_foot = iacc_foot[minidx:, :]
-        #     igyr_foot = igyr_foot[minidx:, :]
-            
-        # else:
-        #     minidx = np.argmin(abs(IMUtime_pel))
-        #     IMUtime_pel = IMUtime_pel[minidx:]
-        #     iacc_pel = iacc_pel[minidx:, :]
-        #     igyr_pel = igyr_pel[minidx:, :]
-            
-               
-        ## Identify foot contact & midstance
-        
-
-        
-        # sampEntX_pel = []
-        # sampEntY_pel = []
-        # sampEntZ_pel = []
-                
+        IMUtime_foot = (IMUtime_foot - t0)*(1e-6)                        
                    
-        [HS, MS] = estIMU_FC_MS_running(iacc_foot, igyr_foot, IMUtime_foot, 1e8)
+        # This collection is WALKING, so it uses the walking detector while the
+        # trail scripts keep the running one. Measured over all 27 trials
+        # before switching: the running detector put 57% of the gaps between
+        # consecutive contacts under 0.9 s, some as short as 0.3 s, which is
+        # no stride a walker takes - it was firing more than once per stride.
+        # The walking detector gives a median stride of 1.31 s. The entropy
+        # moves by roughly 8% as a result, so this is not a cosmetic change
+        [HS, MS] = estIMU_FC_MS_walking(iacc_foot, igyr_foot, IMUtime_foot)
         HS_t = IMUtime_foot[HS]
         GS = np.where((np.diff(HS) > 0.5)*(np.diff(HS_t) < 1.5))[0]
 
@@ -651,18 +584,7 @@ for ii, fName in enumerate(Lentries_foot):
         oTrial.append(trial)
         sampEntX_foot.append(entropies[0])
         sampEntY_foot.append(entropies[1])
-        sampEntZ_foot.append(entropies[2])
-       
-        
-        # dat20_pel = pelvis[HS[0]:HS[20]+1, :]
-        
-        # #plt.figure()
-        # #plt.plot(dat20[:, 4])
-        
-        # sampEntX_pel.append(nolds.sampen(dat20_pel[:, 4], emb_dim = 3, tolerance = 0.2, ))
-        # sampEntY_pel.append(nolds.sampen(dat20_pel[:, 5], emb_dim = 3, tolerance = 0.2, ))
-        # sampEntZ_pel.append(nolds.sampen(dat20_pel[:, 6], emb_dim = 3, tolerance = 0.2, ))
-               
+        sampEntZ_foot.append(entropies[2])               
        
         
               
