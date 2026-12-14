@@ -490,9 +490,9 @@ for ii in range(0,len(GPStiming)):
 outcomes = pd.DataFrame({'Subject':list(oSubject), 'Side':list(oSide), 'Config': list(oConfig),'Sesh': list(oSesh),
                           'Label':list(oLabel), 'pJerk':list(pJerk), 'pAcc':list(pAcc), 'pGyr':list(pGyr),'rMLacc':list(rMLacc),'rIEgyro':list(rIEgyro),'pEgyro':list(pEgyro),'pIgyro':list(pIgyro),'imuSpeed':list(oSpeed)})
 
-if save_on == 1:
-    outcomes.to_csv(fPath+'IMUmetrics.csv',header=True)
-elif save_on == 2:
-    outcomes.to_csv(fPath+'IMUmetrics.csv',mode = 'a',header=False)
+if save_on == 1 and data_check < 2:
+    # Note: written fresh each run, never appended. Appending duplicates every
+    # row when a study is re-processed after more data has been collected.
+    outcomes.to_csv(fPath+'0_IMUmetrics.csv',header=True)
 
 
