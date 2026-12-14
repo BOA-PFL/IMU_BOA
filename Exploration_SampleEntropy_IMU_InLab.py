@@ -498,7 +498,18 @@ for ii, fName in enumerate(Lentries_foot):
         # moves by roughly 8% as a result, so this is not a cosmetic change
         [HS, MS] = estIMU_FC_MS_walking(iacc_foot, igyr_foot, IMUtime_foot)
         HS_t = IMUtime_foot[HS]
-        GS = np.where((np.diff(HS) > 0.5)*(np.diff(HS_t) < 1.5))[0]
+        # A stride is kept as good if it is shorter than this cap. The 1.5 s
+        # it used to be came from running: at walking stride times it threw
+        # away 31.5% of the strides in this collection, 684 of 2172, and
+        # widening it to 2.5 s moves the entropy by a median 0.010 on values
+        # near 0.3. Anything longer than 2.5 s is a pause or a turn, not a
+        # stride.
+        #
+        # The np.diff(HS) > 0.5 term does nothing and is kept only so this
+        # line still matches the other scripts: HS holds sample indices, so
+        # any two distinct contacts differ by at least 1 and every stride
+        # passes it. It reads like a half-second guard and is not one.
+        GS = np.where((np.diff(HS) > 0.5)*(np.diff(HS_t) < 2.5))[0]
 
         # The data check sits HERE, on the contact detection, and not after the
         # entropy. Sample entropy is almost the whole runtime of this script, so a
