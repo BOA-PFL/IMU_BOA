@@ -27,11 +27,21 @@ from IMUFunctions import align_fuse_extract_IMU, findRotToLab
 from IMUFunctions import indexFilesByTrial, estIMU_FC_MS_walking
 from IMUFunctions import askDataCheck, loadProcessingDecisions, saveProcessingDecision
 from IMUFunctions import plotContactWindow
+from IMUFunctions import sharedTrialWindow, windowToIndices
 from scipy.signal import argrelextrema
 
+fPath = 'Z:/Testing Segments/WorkWear/2024/EH_Workwear_PFSLiteI_Perf_Aug24/IMU/'
 
+# The decisions recorded by previous runs of this script, so a trial
+# already judged is not put up for review a second time
+scriptName = 'SampleEntropy_IMU_InLab'
+decisions = loadProcessingDecisions(fPath, scriptName)
 
+Hentries_foot = [fName for fName in os.listdir(fPath) if fName.endswith('highg.csv') and fName.count('03391')]
+Lentries_foot = [fName for fName in os.listdir(fPath) if fName.endswith('lowg.csv') and fName.count('03391')]
 
+# Hentries_pel = [fName for fName in os.listdir(fPath) if fName.endswith('highg.csv') and fName.count('03399') ]
+# Lentries_pel = [fName for fName in os.listdir(fPath) if fName.endswith('lowg.csv') and fName.count('03399')]
 
 save_on = 1
 
@@ -71,9 +81,6 @@ n_threads = 1           # 1 = plain serial loop (see the debugging note below)
 #
 # On an 8 core machine: 2 threads ~1.9x, 4 ~2.7x, 8 ~4.8x. The values returned
 # are identical at every thread count; only the wall clock changes.
-
-### Functions
-
 
 def loadNoldsSampen():
     """
@@ -336,10 +343,6 @@ def rot2gravity_pel(timeseries):
         coordinate system
 
     """
-    #timeseries = pelvis
-    
-      
-    
     meanAccel = np.mean(timeseries[:,4:7], axis = 0)/np.mean(np.linalg.norm(timeseries[:, 4:7], axis = 1)).T # Mean acceleration over whole trial gives mean orientation (assuming the subject starts and finishes the trial with the same acceleration - we do this by having them stand still when we start and stop recording) 
     
     
@@ -402,21 +405,6 @@ def intp_strides(var,landings):
         intp_var[:,ii] = f(np.linspace(0,len(dum)-1,101))
         
     return intp_var
-### Import mocap data (for example)
-
-
-fPath = 'Z:/Testing Segments/WorkWear/2024/EH_Workwear_PFSLiteI_Perf_Aug24/IMU/'
-
-# The decisions recorded by previous runs of this script, so a trial
-# already judged is not put up for review a second time
-scriptName = 'SampleEntropy_IMU_InLab'
-decisions = loadProcessingDecisions(fPath, scriptName)
-
-
-
-Hentries_foot = [fName for fName in os.listdir(fPath) if fName.endswith('highg.csv') and fName.count('03391')]
-Lentries_foot = [fName for fName in os.listdir(fPath) if fName.endswith('lowg.csv') and fName.count('03391')]
-
 
 # The partner files for each trial, looked up by the trial name rather
 # than by position. Reading Hentries[ii] beside Lentries[ii] is only
@@ -424,11 +412,6 @@ Lentries_foot = [fName for fName in os.listdir(fPath) if fName.endswith('lowg.cs
 # missing file shifts every trial after it, and the script then fuses
 # one trial's low-g with another trial's high-g without complaint
 highBy_foot = indexFilesByTrial(Hentries_foot)
-
-# Hentries_pel = [fName for fName in os.listdir(fPath) if fName.endswith('highg.csv') and fName.count('03399') ]
-# Lentries_pel = [fName for fName in os.listdir(fPath) if fName.endswith('lowg.csv') and fName.count('03399')]
-
-
 
 # Preallocate variables
 oSubject = []
@@ -481,13 +464,33 @@ for ii, fName in enumerate(Lentries_foot):
         # Ldf_pel = pd.read_csv(fPath + Lentries_pel[ii],sep=',', header = 0)
         # Hdf_pel = pd.read_csv(fPath + Hentries_pel[ii],sep=',', header = 0)
         
-        [IMUtime_foot, iacc_foot, igyr_foot] = align_fuse_extract_IMU(Ldf_foot, Hdf_foot)
+        [rawTime_foot, iacc_foot, igyr_foot] = align_fuse_extract_IMU(Ldf_foot, Hdf_foot)
         # [IMUtime_pel, iacc_pel, igyr_pel] = align_fuse_extract_IMU(Ldf_pel, Hdf_pel)
-        
-        
+
+        # The trial is delimited by hand, once. The window is saved beside the
+        # data as <trial>_TrialSeg.npy and loaded silently on every later run,
+        # so the prompt appears the first time a trial is seen and not again.
+        #
+        # It is stored as an absolute TIME rather than a pair of sample
+        # indices. Indices only mean the same thing to the sensor that
+        # produced them, and when the pelvis is brought back in above, its
+        # recording will not share this one's sample rate.
+        #
+        # An incomplete pick is not saved: sharedTrialWindow raises instead,
+        # because a window nobody chose would otherwise be written once and
+        # then quietly crop that trial on every run afterwards.
+        segSig = np.linalg.norm(iacc_foot, axis = 1)
+        trialWindow = sharedTrialWindow(fPath, trialStem, segSig, rawTime_foot)
+
+        [foot_st, foot_en] = windowToIndices(rawTime_foot, trialWindow)
+
+        rawTime_foot = rawTime_foot[foot_st:foot_en]
+        iacc_foot = iacc_foot[foot_st:foot_en, :]
+        igyr_foot = igyr_foot[foot_st:foot_en, :]
+
         ## Convert the time
-        t0 = IMUtime_foot[0]
-        IMUtime_foot = (IMUtime_foot - t0)*(1e-6)                        
+        t0 = rawTime_foot[0]
+        IMUtime_foot = (rawTime_foot - t0)*(1e-6)
                    
         # This collection is WALKING, so it uses the walking detector while the
         # trail scripts keep the running one. Measured over all 27 trials

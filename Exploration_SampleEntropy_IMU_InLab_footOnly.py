@@ -27,13 +27,24 @@ from IMUFunctions import align_fuse_extract_IMU, findRotToLab
 from IMUFunctions import indexFilesByTrial, estIMU_FC_MS_running
 from IMUFunctions import askDataCheck, loadProcessingDecisions, saveProcessingDecision
 from IMUFunctions import plotContactWindow
+from IMUFunctions import sharedTrialWindow, windowToIndices
 from scipy.signal import argrelextrema
 
+oPath = 'Z:/Testing Segments/Outdoor/TrailRunning/2024/EH_TrialStability1_Mech_Apr24/'
 
+fPath = oPath + 'IMU/'
 
+# The decisions recorded by previous runs of this script, so a trial
+# already judged is not put up for review a second time
+scriptName = 'SampleEntropy_IMU_InLab_footOnly'
+decisions = loadProcessingDecisions(fPath, scriptName)
 
+GPStiming = pd.read_csv(oPath + 'GPS/CombinedGPS.csv')
 
-save_on = 1
+Hentries_foot = [fName for fName in os.listdir(fPath) if fName.endswith('highg.csv') and fName.count('04116') ]
+Lentries_foot = [fName for fName in os.listdir(fPath) if fName.endswith('lowg.csv') and fName.count('04116')]
+
+save_on = 0
 
 # 0 = no data check, nothing is asked or recorded
 # 1 = ask only about trials with no recorded decision (the normal setting)
@@ -73,8 +84,6 @@ n_threads = 1           # 1 = plain serial loop (see the debugging note below)
 # are identical at every thread count; only the wall clock changes.
 
 ### Functions
-
-
 def loadNoldsSampen():
     """
     Hand back the nolds sample entropy function.
@@ -234,13 +243,6 @@ def computeEntropySet(signals, use_kdtree, n_threads):
             entropies = list(pool.map(entropyFun, signals))
     return entropies
 
-# align_fuse_extract_IMU comes from IMUFunctions: it was a local copy of the same function
-# estIMU_FC_MS_running comes from IMUFunctions: it was a local copy, under its old name estIMU_HS_MS
-# findRotToLab comes from IMUFunctions: it was a local copy of the same function
-
-
-
-
 def rot2gravity_foot(timeseries, HS, MS, GS):
     """
     Function to find the rotation of the foot flat acceleration vector to the 
@@ -351,23 +353,6 @@ def rot2gravity_foot(timeseries, HS, MS, GS):
 
 
 
-### Import mocap data (for example)
-
-
-fPath = 'C:/Users/Kate.Harrison/Boa Technology Inc/PFL Team - General/Testing Segments/EndurancePerformance/EH_Trail_TrailStability1_Mech_Apr24/IMU/'
-
-# The decisions recorded by previous runs of this script, so a trial
-# already judged is not put up for review a second time
-scriptName = 'SampleEntropy_IMU_InLab_footOnly'
-decisions = loadProcessingDecisions(fPath, scriptName)
-
-GPStiming = pd.read_csv('C:/Users/Kate.Harrison/Boa Technology Inc/PFL Team - General/Testing Segments/EndurancePerformance/EH_Trail_TrailStability1_Mech_Apr24/GPS/CombinedGPS.csv')
-
-
-Hentries_foot = [fName for fName in os.listdir(fPath) if fName.endswith('highg.csv') and fName.count('03391') ]
-Lentries_foot = [fName for fName in os.listdir(fPath) if fName.endswith('lowg.csv') and fName.count('03391')]
-
-
 # The partner files for each trial, looked up by the trial name rather
 # than by position. Reading Hentries[ii] beside Lentries[ii] is only
 # correct while both lists hold the same trials in the same order: one
@@ -426,19 +411,34 @@ for ii, fName in enumerate(Lentries_foot):
     Ldf_foot = pd.read_csv(fPath + fName,sep=',', header = 0)
     Hdf_foot = pd.read_csv(fPath + fileHigh_foot,sep=',', header = 0)
     
-    [IMUtime_foot, iacc_foot, igyr_foot] = align_fuse_extract_IMU(Ldf_foot, Hdf_foot)
-    
-    
-    ## Convert the time
-    t0 = IMUtime_foot[0]
-    IMUtime_foot = (IMUtime_foot - t0)*(1e-6)        
-    
-    
-    ## Identify foot contact & midstance
-    
+    [rawTime_foot, iacc_foot, igyr_foot] = align_fuse_extract_IMU(Ldf_foot, Hdf_foot)
 
-            
-               
+    # The trial is delimited by hand, once. The window is saved beside the
+    # data as <trial>_TrialSeg.npy and loaded silently on every later run, so
+    # the prompt appears the first time a trial is seen and not again.
+    #
+    # It is stored as an absolute TIME rather than a pair of sample indices.
+    # Indices only mean the same thing to the sensor that produced them, and
+    # the recordings in these collections do not share a sample rate.
+    #
+    # An incomplete pick is not saved: sharedTrialWindow raises instead,
+    # because a window nobody chose would otherwise be written once and then
+    # quietly crop that trial on every run afterwards.
+    segSig = np.linalg.norm(iacc_foot, axis = 1)
+    trialWindow = sharedTrialWindow(fPath, trialStem, segSig, rawTime_foot)
+
+    [foot_st, foot_en] = windowToIndices(rawTime_foot, trialWindow)
+
+    rawTime_foot = rawTime_foot[foot_st:foot_en]
+    iacc_foot = iacc_foot[foot_st:foot_en, :]
+    igyr_foot = igyr_foot[foot_st:foot_en, :]
+
+    ## Convert the time
+    t0 = rawTime_foot[0]
+    IMUtime_foot = (rawTime_foot - t0)*(1e-6)
+    
+    
+    ## Identify foot contact & midstance  
     [HS, MS] = estIMU_FC_MS_running(iacc_foot, igyr_foot, IMUtime_foot, 1e8)
     HS_t = IMUtime_foot[HS]
     GS = np.where((np.diff(HS) > 0.5)*(np.diff(HS_t) < 1.5))[0]
