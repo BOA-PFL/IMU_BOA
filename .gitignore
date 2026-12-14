@@ -1,0 +1,5 @@
+# Python bytecode. These are build artifacts: they are rebuilt on import,
+# they differ between interpreter versions, and committing them means every
+# run shows up as a change to a binary file nobody edited.
+__pycache__/
+*.py[cod]
