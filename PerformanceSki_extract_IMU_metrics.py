@@ -18,20 +18,37 @@ import os
 import addcopyfighandler
 from tkinter import messagebox
 
-from IMUFunctions import delimitTrialIMU, filtIMUsig
+from IMUFunctions import (filtIMUsig, askDataCheck, loadProcessingDecisions, saveProcessingDecision, 
+                          pairIMUfilesByTrial, windowToIndices, sharedTrialWindow)
 
 # Obtain IMU signals
-fPath = 'Z:/Testing Segments/Snow Performance/2025_Mech_AlpineRace/IMU/'
+fPath = 'Z:/Testing Segments/SnowSports/Ski/2025/2025_Mech_AlpineRace/IMU/'
 
 # Global variables
 # Filtering
 gyr_cut = 6
 
 # Debugging variables
-debug = 0
 save_on = 0
 
+# 0 = no data check, nothing is asked or recorded
+# 1 = ask only about trials with no recorded decision (the normal setting)
+# 2 = re-review EVERY trial, including ones previously rejected. Use after
+#     changing processing, when earlier decisions may no longer hold. This
+#     mode is good for reruning files with a different threshold or examining
+#     files after a different filter has been applied.
+data_check = 1
+
+# Data-quality decisions recorded by previous runs. Loading these is what
+# stops a trial being judged twice. Named per script: one data folder is often
+# read by several scripts, and they do not judge the same thing
+scriptName = 'Ski_IMU'
+decisions = loadProcessingDecisions(fPath, scriptName)
+
+# Both skis are instrumented and the serial is the only thing separating
+# the two files of a trial
 RIMUno = '04580'
+LIMUno = '04241'
 
 # Functions
 def findEdgeAng_gyr(gyr_roll,t,turn_idx):
@@ -96,8 +113,6 @@ def findEdgeAng_gyr(gyr_roll,t,turn_idx):
     return(edgeang_dwn,edgeang_up,rate_edgeang_dwn,timePeak)
 
 
-badFileList = []
-
 # Variables for first time trial segmentation
 st_idx = []
 en_idx = []
@@ -119,81 +134,178 @@ TurnTime = []
 Hentries = [fName for fName in os.listdir(fPath) if fName.endswith('highg.csv')]
 Lentries = [fName for fName in os.listdir(fPath) if fName.endswith('lowg.csv')]
 
+# Both skis are instrumented, so each trial is TWO low-g files that differ
+# only in the serial. Grouping them into trials is what lets the run be
+# delimited once and used for both feet
+[trialStems, trialFiles] = pairIMUfilesByTrial(Lentries, [LIMUno, RIMUno])
 
-for ii in range(len(Lentries)):
-    # Grab the .csv files
-    print(Lentries[ii])
-    # Extract trial information
-    tmpsName = Lentries[ii].split(sep = "-")[1]
-    tmpConfig = Lentries[ii].split(sep = "-")[2]
-    tmpTrialNo = Lentries[ii].split(sep = "-")[3][0]
-    
-    Ldf = pd.read_csv(fPath + Lentries[ii],sep=',', header = 0)
-    igyr = np.array(Ldf.iloc[:,5:8])
-    IMUtime = np.array(Ldf.iloc[:,0])
-    # Convert the time
-    IMUtime = (IMUtime - IMUtime[0])*(1e-6)
-    
-    if Lentries[ii].count(RIMUno):
-        # For the right gyro, invert the roll
-        print('Right IMU')
-        igyr[:,2] = -igyr[:,2] 
-    
-    igyr_det = filtIMUsig(igyr,0.5,IMUtime)
-    igyr_det = igyr_det[:,2]
-        
-    #__________________________________________________________________________
-    # Trial Segmentation
-    if os.path.exists(fPath+Lentries[ii]+'TrialSeg.npy'):
-        # Load the trial segmentation
-        trial_segment = np.load(fPath+Lentries[ii]+'TrialSeg.npy', allow_pickle =True)
+bothFeet = 0
+oneFoot = 0
+for ii in range(len(trialStems)):
+    if len(trialFiles[trialStems[ii]]) == 2:
+        bothFeet = bothFeet + 1
     else:
-        # Segment the trial based on the gyroscope deteciton signal
-        trial_segment = delimitTrialIMU(igyr_det)
-        # Save the trial segmentation
-        np.save(fPath+Lentries[ii]+'TrialSeg.npy',trial_segment)
-    #__________________________________________________________________________
-    # Use only the data from the pre-selected region
-    TS = int(trial_segment[0]); TE = int(trial_segment[1])
-    IMUtime = IMUtime[TS:TE]
-    igyr = igyr[TS:TE,:]
-    igyr_det = igyr_det[TS:TE]
-    
-    #__________________________________________________________________________
-    # Turn segmentation: Find when the turn is happening
-    ipeaks,_ = sig.find_peaks(igyr_det, height = 15, distance = 300)
-    # Visualize the peak detection
-    answer = True # Defaulting to true: In case "debug" is not used
-    if debug == 1:
-        plt.figure()
-        plt.plot(igyr_det)
-        plt.plot(ipeaks,igyr_det[ipeaks],'bs')
-        answer = messagebox.askyesno("Question","Is data clean?")
-        plt.close('all')
-        if answer == False:
-            print('Adding file to bad file list')
-            badFileList.append(Lentries[ii])
-    
-    if answer == True:
-        print('Estimating point estimates')
-        #______________________________________________________________________
-        # Find the edge angles from the gyroscope
-        igyr = filtIMUsig(igyr,gyr_cut,IMUtime)
-        tmp_edge_dwn,tmp_edge_up,tmp_RAD_dwn,tmp_edgeangt_dwn_gyr = findEdgeAng_gyr(igyr[:,2],IMUtime,ipeaks)
-        edgeang_dwn_gyr.extend(tmp_edge_dwn)
-        edgeang_up_gyr.extend(tmp_edge_up)
-        RAD_dwn.extend(tmp_RAD_dwn)
-        edgeangt_dwn_gyr.extend(tmp_edgeangt_dwn_gyr)
-        
-        # Appending names
-        if Lentries[ii].count(RIMUno):
-            Side = Side + ['R']*len(tmp_edge_dwn)
+        oneFoot = oneFoot + 1
+
+print(str(len(Lentries)) + ' low-g files form ' + str(len(trialStems)) + ' trials')
+print('   ' + str(bothFeet) + ' with both feet, ' + str(oneFoot) + ' with one')
+if oneFoot > 0:
+    print('   a trial with one foot is still processed, delimited on the foot present:')
+    for ii in range(len(trialStems)):
+        if len(trialFiles[trialStems[ii]]) < 2:
+            print('      ' + trialStems[ii])
+
+
+for ii in range(len(trialStems)):
+    trialStem = trialStems[ii]
+    print(trialStem)
+    footFiles = trialFiles[trialStem]
+
+    # Both feet are read before anything is cropped: the window is chosen on
+    # one foot and applied to the other, so both have to be in hand first
+    footData = []
+
+    for jj in range(len(footFiles)):
+        serial = footFiles[jj][0]
+        fName = footFiles[jj][1]
+
+        Ldf = pd.read_csv(fPath + fName,sep=',', header = 0)
+        igyr = np.array(Ldf.iloc[:,5:8])
+        rawTime = np.array(Ldf.iloc[:,0])
+
+        # Each sensor's own elapsed time, for filtering and integration. The
+        # RAW column is kept as well: the shared window is an absolute time,
+        # and the two sensors do not start on the same sample
+        IMUtime = (rawTime - rawTime[0])*(1e-6)
+
+        if serial == RIMUno:
+            # For the right gyro, invert the roll
+            print('   Right IMU: ' + fName)
+            igyr[:,2] = -igyr[:,2]
         else:
-            Side = Side + ['L']*len(tmp_edge_dwn)
-        sName = sName + [tmpsName]*len(tmp_edge_dwn)
-        cName = cName + [tmpConfig]*len(tmp_edge_dwn)
-        TrialNo = TrialNo + [tmpTrialNo]*len(tmp_edge_dwn)
-        
+            print('   Left IMU:  ' + fName)
+
+        # Filtered on the FULL signal and cropped afterwards, so the filter
+        # never sees an edge where the trial window happens to fall
+        igyrDet = filtIMUsig(igyr,0.5,IMUtime)
+        igyrDet = igyrDet[:,2]
+
+        foot = {}
+        foot['serial'] = serial
+        foot['fileName'] = fName
+        foot['gyro'] = igyr
+        foot['detect'] = igyrDet
+        foot['time'] = IMUtime
+        foot['rawTime'] = rawTime
+        footData.append(foot)
+
+    #__________________________________________________________________________
+    # Trial Segmentation: ONCE for the trial, not once per foot
+    # The window is chosen on the right ski where there is one. That is the
+    # sensor the script already singles out, and the one whose roll is
+    # inverted, so the trace shown is the one turn detection will run on
+    delimitIdx = 0
+    for jj in range(len(footData)):
+        if footData[jj]['serial'] == RIMUno:
+            delimitIdx = jj
+
+    delimitFoot = footData[delimitIdx]
+    trialWindow = sharedTrialWindow(fPath, trialStem, delimitFoot['detect'],
+                                    delimitFoot['rawTime'], delimitFoot['fileName'])
+
+    for jj in range(len(footData)):
+        serial = footData[jj]['serial']
+        fName = footData[jj]['fileName']
+
+        # Cleared so that a trial failing before detection cannot be
+        # processed against the previous foot's turns
+        ipeaks = []
+
+        # A trial rejected in a previous run is skipped even if someone has
+        # moved its files back into the main folder: the decision governs,
+        # not the folder. Kept per FILE, so one bad foot does not discard the
+        # other, and so decisions recorded before this change still apply
+        priorDecision = decisions.get(fName, '')
+        if priorDecision == 'bad' and data_check != 2:
+            print('   Previously excluded, skipping: ' + fName)
+            continue
+
+        # Extract trial information
+        tmpsName = fName.split(sep = "-")[1]
+        tmpConfig = fName.split(sep = "-")[2]
+        tmpTrialNo = fName.split(sep = "-")[3][0]
+
+        #______________________________________________________________________
+        # The one window, mapped onto this sensor's own samples by time
+        [TS,TE] = windowToIndices(footData[jj]['rawTime'], trialWindow)
+        IMUtime = footData[jj]['time'][TS:TE]
+        igyr = footData[jj]['gyro'][TS:TE,:]
+        igyr_det = footData[jj]['detect'][TS:TE]
+
+        #______________________________________________________________________
+        # Turn segmentation: Find when the turn is happening
+        ipeaks,_ = sig.find_peaks(igyr_det, height = 15, distance = 300)
+        # Visualize the peak detection
+        answer = True # Defaulting to true: in case data_check is 0
+
+        if priorDecision == 'good' and data_check == 1:
+            print('   Previously accepted, not asking again: ' + fName)
+        elif data_check >= 1:
+            # Numbered and cleared, so each foot reuses this window rather
+            # than opening a new one
+            plt.figure(101)
+            plt.clf()
+            plt.plot(igyr_det)
+            plt.plot(ipeaks,igyr_det[ipeaks],'bs', label = 'Turn detected')
+            plt.ylabel('Turn detection signal [deg/s]')
+            plt.xlabel('Frame')
+            plt.title(fName)
+            plt.legend(fontsize = 8)
+            plt.tight_layout()
+
+            # Drawn before the dialog opens, so the window is not blank
+            # behind the question
+            plt.show(block = False)
+            plt.pause(0.1)
+
+            answer = askDataCheck()
+
+            # Record the decision straight away, inside the loop, so a run
+            # that fails later keeps every decision made so far. Nothing is
+            # moved: the low-g and high-g files both stay put, and this
+            # record is what keeps the trial out of the next run
+            if answer is not None and (priorDecision == '' or data_check == 2):
+                if answer == False:
+                    print('   Adding file to bad file list')
+                    saveProcessingDecision(fPath, scriptName, fName, 'bad',
+                                           Subject=tmpsName, Config=tmpConfig,
+                                           reason='rejected at the turn detection check')
+                else:
+                    saveProcessingDecision(fPath, scriptName, fName, 'good',
+                                           Subject=tmpsName, Config=tmpConfig)
+
+            plt.close('all')
+
+        if answer == True:
+            print('   Estimating point estimates')
+            #__________________________________________________________________
+            # Find the edge angles from the gyroscope
+            igyr = filtIMUsig(igyr,gyr_cut,IMUtime)
+            tmp_edge_dwn,tmp_edge_up,tmp_RAD_dwn,tmp_edgeangt_dwn_gyr = findEdgeAng_gyr(igyr[:,2],IMUtime,ipeaks)
+            edgeang_dwn_gyr.extend(tmp_edge_dwn)
+            edgeang_up_gyr.extend(tmp_edge_up)
+            RAD_dwn.extend(tmp_RAD_dwn)
+            edgeangt_dwn_gyr.extend(tmp_edgeangt_dwn_gyr)
+
+            # Appending names
+            if serial == RIMUno:
+                Side = Side + ['R']*len(tmp_edge_dwn)
+            else:
+                Side = Side + ['L']*len(tmp_edge_dwn)
+            sName = sName + [tmpsName]*len(tmp_edge_dwn)
+            cName = cName + [tmpConfig]*len(tmp_edge_dwn)
+            TrialNo = TrialNo + [tmpTrialNo]*len(tmp_edge_dwn)
+
 
 # Save the outcome metrics
 outcomes = pd.DataFrame({'Subject':list(sName),'Config':list(cName),'Order':list(TrialNo),'Side': list(Side),
@@ -201,7 +313,9 @@ outcomes = pd.DataFrame({'Subject':list(sName),'Config':list(cName),'Order':list
                                  'RAD_dwn':list(RAD_dwn), 'edgeangt_dwn_gyr':list(edgeangt_dwn_gyr)
                                  })  
 
-outfileName = fPath+'0_IMUOutcomes.csv'
-if save_on == 1:
-    outcomes.to_csv(outfileName, header=True, index = False)
+
+if save_on == 1 and data_check < 2:
+    # Note: written fresh each run, never appended. Appending duplicates every
+    # row when a study is re-processed after more data has been collected.
+    outcomes.to_csv(fPath+'0_IMUOutcomes.csv', header=True, index = False)
 

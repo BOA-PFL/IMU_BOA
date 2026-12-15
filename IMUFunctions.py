@@ -7,6 +7,8 @@ are used across multiple IMU processing scripts.
 """
 
 import os
+from datetime import datetime
+import pandas as pd
 import numpy as np
 from numpy import cos, sin, arctan2
 import scipy
@@ -68,6 +70,505 @@ def delimitTrialIMU(SegSig):
     segidx = pts[:,0]
     return(segidx)
 
+def pairIMUfilesByTrial(entries, serials):
+    """
+    Group a folder's IMU files into trials, one entry per sensor.
+
+    A collection that instruments both feet writes one file per foot per
+    trial, and the two differ only in the serial block. A plain loop over the
+    folder treats them as unrelated files, which means the same run is
+    delimited twice - once per foot - and the two picks then disagree.
+
+    Files are grouped on the name with the serial block removed, NOT on the
+    recording timestamp. That distinction matters: in the alpine race
+    collection the timestamp in the file name is not the recording time
+    (files named 13 s apart hold raw clocks 800 s apart), though it does
+    agree within a pair.
+
+    Parameters
+    ----------
+    entries : list of str
+        File names, typically every low-g file in the folder.
+    serials : list of str
+        Sensor serials to look for, e.g. ['04241','04580']. The order given
+        here is the order each trial's files are returned in.
+
+    Returns
+    -------
+    trialStems : list of str
+        Trial names, sorted, with the serial block removed.
+    trialFiles : dict
+        Trial name -> list of [serial, fileName], ordered as `serials`. A
+        trial that is missing a sensor gets a shorter list rather than being
+        dropped, so a single-foot trial is still processed.
+
+    """
+    grouped = {}
+
+    for ii in range(len(entries)):
+        fName = entries[ii]
+
+        if '_TS-' not in fName:
+            print('No serial block in ' + fName + ', leaving it out')
+            continue
+
+        stem = fName.split('_TS-')[0]
+        tail = fName.split('_TS-')[1]
+        serial = tail.split('_')[0]
+
+        if serial not in serials:
+            print('Unexpected serial ' + serial + ' in ' + fName + ', leaving it out')
+            continue
+
+        if stem not in grouped:
+            grouped[stem] = {}
+        grouped[stem][serial] = fName
+
+    trialStems = sorted(grouped.keys())
+    trialFiles = {}
+
+    for ii in range(len(trialStems)):
+        stem = trialStems[ii]
+        ordered = []
+        for jj in range(len(serials)):
+            serial = serials[jj]
+            if serial in grouped[stem]:
+                ordered.append([serial, grouped[stem][serial]])
+        trialFiles[stem] = ordered
+
+    return([trialStems, trialFiles])
+
+def indexFilesByTrial(entries):
+    """
+    Key a list of IMU files by trial name, so one can be looked up.
+
+    A trial is usually written as several files - a low-g and a high-g file
+    per sensor, and one sensor per body location. Scripts routinely walk one
+    of those lists and read the others at the same POSITION, which is only
+    correct while every list holds the same trials in the same order. One
+    missing or extra file shifts every trial after it, and the script then
+    fuses one trial's low-g with another trial's high-g without complaint.
+
+    Looking a file up by the trial's name cannot do that. A trial missing its
+    partner file is reported by name instead of silently borrowing another
+    trial's.
+
+    Note that this keys ONE list, so pass the high-g and the low-g files
+    separately. pairIMUfilesByTrial groups several SENSORS of one trial and
+    expects a single file per sensor, which is a different job.
+
+    Parameters
+    ----------
+    entries : list
+        File names, all of one kind, e.g. every low-g file for one sensor
+
+    Returns
+    -------
+    byTrial : dict
+        Trial name with the serial block removed -> file name. A trial with
+        more than one matching file is mapped to '', since there is no way to
+        tell which was meant
+
+    """
+    byTrial = {}
+
+    for ii in range(len(entries)):
+        fName = entries[ii]
+
+        if '_TS-' not in fName:
+            print('No serial block in ' + fName + ', leaving it out')
+            continue
+
+        trialStem = fName.split('_TS-')[0]
+
+        if trialStem in byTrial:
+            print('More than one file for ' + trialStem + ', so none is used')
+            byTrial[trialStem] = ''
+        else:
+            byTrial[trialStem] = fName
+
+    return(byTrial)
+
+def windowToIndices(rawTime, trialWindow):
+    """
+    Map a trial window given in absolute time onto one sensor's own samples.
+
+    The window is carried between feet as a TIME rather than as a pair of
+    sample indices, because indices are not interchangeable between two
+    sensors. Measured on the alpine race collection, 38 paired trials:
+
+      - the two sensors start within about 0.2 s of each other, not on the
+        same sample
+      - one trial was recorded at double the sample rate on the left foot,
+        where a shared index would be wrong by a factor of two
+      - but on the absolute clock the two feet line up to within 0.16 s on
+        every pair, by cross-correlation of the gyroscope activity envelope
+
+    So absolute time is the thing the two sensors agree about, and a sample
+    index is not.
+
+    Parameters
+    ----------
+    rawTime : numpy array (Nx1)
+        This sensor's raw timestamp column in microseconds, with no offset
+        removed. It must be the raw column, since the window is absolute.
+    trialWindow : list
+        [startTime, endTime] in absolute seconds.
+
+    Returns
+    -------
+    TS : int
+        First sample of the window for this sensor.
+    TE : int
+        Last sample of the window for this sensor.
+
+    """
+    timeSec = rawTime*(1e-6)
+
+    TS = int(np.searchsorted(timeSec, trialWindow[0]))
+    TE = int(np.searchsorted(timeSec, trialWindow[1]))
+
+    # Clipped rather than allowed to run off the end. The two sensors do not
+    # start or stop at the same instant, so a window picked on one foot can
+    # reach a little past the other foot's recording
+    clipped = 0
+    if TS < 0:
+        TS = 0
+        clipped = 1
+    if TE > len(timeSec):
+        TE = len(timeSec)
+        clipped = 1
+    if clipped == 1:
+        print('   trial window reached past this sensor, clipped to its recording')
+
+    if TE <= TS:
+        raise ValueError('The trial window does not overlap this sensor at '
+                         'all, so there is nothing to process. The two '
+                         'sensors are meant to record the same run: check '
+                         'that these two files really are the same trial.')
+
+    return([TS, TE])
+
+def sharedTrialWindow(FilePath, trialStem, segSig, segRawTime, legacyName = ''):
+    """
+    Choose a trial window once and reuse it for every sensor in the trial.
+
+    Both skis are instrumented and both record the same run, so the start and
+    end of the run belong to the TRIAL, not to a file. Delimiting per file
+    asks for the same run twice and the two answers then disagree: in the
+    alpine race collection the existing per-file picks differ by a median of
+    1.3 s at the start, which is roughly half a turn.
+
+    The window is stored as ABSOLUTE times rather than sample indices, so it
+    can be mapped onto a sensor that started at a different instant or ran at
+    a different sample rate. See windowToIndices for the measurements behind
+    that choice.
+
+    Parameters
+    ----------
+    FilePath : str
+        Folder holding the IMU files. The window is saved here so it travels
+        with the data rather than with the script.
+    trialStem : str
+        Trial name with the serial block removed, used as the save key.
+    segSig : numpy array (Nx1)
+        Signal plotted for the selection, from the sensor being delimited.
+    segRawTime : numpy array (Nx1)
+        That sensor's raw timestamp column in microseconds, used to turn the
+        chosen sample indices into absolute times.
+    legacyName : str, optional
+        File name of an older per-file window to convert instead of asking
+        again. This lets a folder that was already delimited file by file be
+        reused rather than re-picked by hand.
+
+    Returns
+    -------
+    trialWindow : list
+        [startTime, endTime] in absolute seconds.
+
+    """
+    savePath = FilePath + trialStem + '_TrialSeg.npy'
+    timeSec = segRawTime*(1e-6)
+
+    if os.path.exists(savePath) == True:
+        saved = np.load(savePath, allow_pickle = True)
+        trialWindow = [float(saved[0]), float(saved[1])]
+        return(trialWindow)
+
+    # An older run delimited each file separately. That pick is still a valid
+    # window, so it is converted rather than thrown away and asked for again
+    legacyPath = FilePath + legacyName + 'TrialSeg.npy'
+    if legacyName != '' and os.path.exists(legacyPath) == True:
+        legacy = np.load(legacyPath, allow_pickle = True)
+        startIdx = int(legacy[0])
+        endIdx = int(legacy[1])
+
+        if startIdx < 0:
+            startIdx = 0
+        if endIdx > len(timeSec) - 1:
+            endIdx = len(timeSec) - 1
+
+        trialWindow = [timeSec[startIdx], timeSec[endIdx]]
+        np.save(savePath, np.array(trialWindow))
+        print('   trial window carried over from the existing per-file pick')
+        return(trialWindow)
+
+    segidx = delimitTrialIMU(segSig)
+
+    # delimitTrialIMU times out after 40 s. A partial selection must not be
+    # saved: the window is written once and then loaded silently on every
+    # later run, so a window nobody chose would quietly crop every trial
+    # afterwards. Same reasoning as askDataCheck returning None
+    if len(segidx) < 2:
+        raise RuntimeError('The trial window was not selected for ' + trialStem +
+                           ', so nothing has been saved. The selection times '
+                           'out after 40 s: run again and click the start and '
+                           'the end of the run.')
+
+    startIdx = int(segidx[0])
+    endIdx = int(segidx[1])
+
+    if startIdx < 0:
+        startIdx = 0
+    if endIdx > len(timeSec) - 1:
+        endIdx = len(timeSec) - 1
+
+    trialWindow = [timeSec[startIdx], timeSec[endIdx]]
+    np.save(savePath, np.array(trialWindow))
+    return(trialWindow)
+
+def resampleToReference(refTime, sigTime, sigDat):
+    """
+    Put one sensor's signal onto another sensor's sample times.
+
+    Two sensors recording the same trial are not switched on at the same
+    instant - one is usually started after the other - and they need not run
+    at the same sample rate. Sample jj therefore means a different moment in
+    each file, and an index found on one sensor cannot be used to read the
+    other. This resamples the second sensor onto the first sensor's times, so
+    that afterwards one index and one time vector describe both.
+
+    Both time vectors must be referenced to the SAME origin. Re-zeroing each
+    sensor on its own first sample destroys exactly the information this
+    needs: it makes two recordings that began seconds apart both start at
+    zero, and they then look simultaneous when they are not.
+
+    Reference times outside the other sensor's recording are filled with NaN
+    rather than held at the nearest sample. Holding invents a flat piece of
+    signal for a time the sensor was not recording, and that invented piece
+    integrates into a believable angle.
+
+    Parameters
+    ----------
+    refTime : numpy array (Nx1)
+        Sample times of the sensor being kept, in seconds on the common clock
+    sigTime : numpy array (Mx1)
+        Sample times of the signal being resampled, on that same clock
+    sigDat : numpy array (Mx1) or (MxK)
+        The signal to resample
+
+    Returns
+    -------
+    sigOut : numpy array (Nx1) or (NxK)
+        sigDat on refTime, NaN wherever sigTime does not reach
+    nGap : int
+        How many reference samples have no coverage, i.e. how many are NaN
+
+    """
+    sigDat = np.array(sigDat)
+    oneColumn = 0
+
+    if sigDat.ndim == 1:
+        sigDat = sigDat[:,np.newaxis]
+        oneColumn = 1
+
+    nCols = sigDat.shape[1]
+    sigOut = np.zeros([len(refTime), nCols])
+
+    for jj in range(nCols):
+        sigOut[:,jj] = np.interp(refTime, sigTime, sigDat[:,jj])
+
+    # np.interp holds the end value beyond the ends of sigTime, so the
+    # uncovered samples are marked here rather than left looking real
+    beforeStart = refTime < sigTime[0]
+    afterEnd = refTime > sigTime[-1]
+    noCoverage = beforeStart | afterEnd
+    sigOut[noCoverage,:] = np.nan
+    nGap = int(np.sum(noCoverage))
+
+    if oneColumn == 1:
+        sigOut = sigOut[:,0]
+
+    return([sigOut, nGap])
+
+def bestLagSamples(sigA, sigB, maxLagSamples):
+    """
+    Find the shift of sigA against sigB that matches them best.
+
+    Each candidate lag is scored only on the samples the two actually share
+    at that lag. A plain correlation pads the ends with zeros instead, so a
+    large lag is scored on less signal than a small one and the best match is
+    dragged towards zero: on a test pair shifted by a known 3.00 s that bias
+    returned 1.29 s.
+
+    Parameters
+    ----------
+    sigA : numpy array (Nx1)
+        First signal
+    sigB : numpy array (Nx1)
+        Second signal, the same length as the first
+    maxLagSamples : int
+        Largest shift considered, in samples, either way
+
+    Returns
+    -------
+    lagSamples : int
+        Samples by which sigA falls after sigB
+
+    """
+    lagList = range(-maxLagSamples, maxLagSamples+1)
+    scores = np.zeros(len(lagList))
+
+    for jj in range(len(lagList)):
+        shift = lagList[jj]
+
+        if shift >= 0:
+            segA = sigA[shift:]
+            segB = sigB[:len(sigB)-shift]
+        else:
+            segA = sigA[:len(sigA)+shift]
+            segB = sigB[-shift:]
+
+        segA = segA - np.mean(segA)
+        segB = segB - np.mean(segB)
+        denom = np.sqrt(np.sum(segA**2)*np.sum(segB**2))
+
+        if denom == 0:
+            scores[jj] = 0
+        else:
+            scores[jj] = np.sum(segA*segB)/denom
+
+    bestIdx = int(np.argmax(scores))
+    lagSamples = lagList[bestIdx]
+
+    return(lagSamples)
+
+def envelopeLag(rawTimeA, gyrA, rawTimeB, gyrB, smoothList = (2, 3.5, 5), maxLagSec = 10, tolSec = 0.25):
+    """
+    Measure how far apart two sensors' activity sits on the common clock.
+
+    This is a CHECK and not a correction: it says whether two files really do
+    describe the same instants once their absolute timestamps are used.
+    Nothing is shifted by what it returns.
+
+    The ACTIVITY ENVELOPE is correlated rather than the angular velocity
+    itself. A turning signal is periodic, so it matches itself at every turn
+    period and the best-matching shift can sit a whole turn away from the
+    truth: on the alpine race collection the raw roll rate gave lags of 1.25
+    to 1.37 s whose sign flipped from trial to trial, which is half a turn
+    period and not a clock offset. The envelope of a whole recording rises
+    once when the rider sets off and falls once when they stop, so it has a
+    single unambiguous match.
+
+    The envelope is built at several smoothing widths and the answer is only
+    returned when they agree. A real disagreement between two clocks is a
+    property of the data and does not care how hard the envelope is smoothed;
+    an estimate that moves when the smoothing changes is describing the
+    method rather than the sensors. On the 2026 snowboard collection, 48 of
+    52 paired trials agree across these widths and every one of those 48 sits
+    within 0.15 s of zero, while the 4 that disagree swing by up to 3.2 s and
+    read near zero at the narrowest width. Without this gate those 4 trials
+    raise a warning about sound sensors, which is how a check gets ignored.
+
+    Parameters
+    ----------
+    rawTimeA : numpy array (Nx1)
+        Raw timestamp column of the first sensor, in microseconds
+    gyrA : numpy array (Nx3)
+        That sensor's gyroscope. Pass the WHOLE recording rather than the
+        trial window: the still time before and after the run is what makes
+        the envelope unambiguous
+    rawTimeB : numpy array (Mx1)
+        Raw timestamp column of the second sensor, in microseconds
+    gyrB : numpy array (Mx3)
+        The second sensor's gyroscope, whole recording
+    smoothList : tuple, optional
+        Widths of the moving averages used to form the envelope, in seconds.
+        Not modified
+    maxLagSec : float, optional
+        Largest lag considered, in seconds
+    tolSec : float, optional
+        How far the widths may disagree before the answer is withheld
+
+    Returns
+    -------
+    lagSec : float
+        Seconds by which A's activity falls after B's. NaN when the widths
+        disagree, or when the two recordings do not overlap enough to answer
+
+    """
+    timeA = rawTimeA*(1e-6)
+    timeB = rawTimeB*(1e-6)
+
+    magA = np.sqrt(np.sum(np.array(gyrA)**2, axis = 1))
+    magB = np.sqrt(np.sum(np.array(gyrB)**2, axis = 1))
+
+    # Both are put on one evenly spaced grid covering the time they share. The
+    # grid is in absolute seconds, so the two sensors' own sample rates and
+    # start instants stop mattering here. It is deliberately coarse: the
+    # envelope is smoothed over seconds, so there is nothing finer left in it
+    gridStep = 0.05
+    t0 = max(timeA[0], timeB[0])
+    t1 = min(timeA[-1], timeB[-1])
+    overlapSec = t1 - t0
+    widestSmooth = max(smoothList)
+
+    if overlapSec < 2*widestSmooth:
+        print('   the two recordings overlap by only ' + str(round(overlapSec,1)) +
+              ' s, too little to check the alignment')
+        return(np.nan)
+
+    grid = np.arange(t0, t1, gridStep)
+    rawEnvA = np.interp(grid, timeA, magA)
+    rawEnvB = np.interp(grid, timeB, magB)
+
+    estimates = []
+
+    for ii in range(len(smoothList)):
+        smoothSec = smoothList[ii]
+        nSmooth = int(smoothSec/gridStep)
+        kernel = np.ones(nSmooth)/nSmooth
+        envA = np.convolve(rawEnvA, kernel, mode = 'same')
+        envB = np.convolve(rawEnvB, kernel, mode = 'same')
+
+        # The moving average runs off the ends of the signal and averages
+        # against nothing there, so those samples are dropped
+        edge = int(nSmooth/2)
+        envA = envA[edge:len(envA)-edge]
+        envB = envB[edge:len(envB)-edge]
+
+        maxLagSamples = int(maxLagSec/gridStep)
+        quarterGrid = int(len(envA)/4)
+
+        if maxLagSamples > quarterGrid:
+            maxLagSamples = quarterGrid
+
+        lagSamples = bestLagSamples(envA, envB, maxLagSamples)
+        estimates.append(lagSamples*gridStep)
+
+    spread = max(estimates) - min(estimates)
+
+    if spread > tolSec:
+        print('   the alignment check does not settle: ' +
+              str([round(x,2) for x in estimates]) + ' s at smoothing ' +
+              str(list(smoothList)) + ' s. It is saying nothing either way '
+              'about this pair rather than guessing')
+        return(np.nan)
+
+    lagSec = float(np.median(estimates))
+
+    return(lagSec)
+
 def selectStudyFoot(FilePath):
     """
     Ask once which foot the IMU was worn on, and remember it for the study.
@@ -104,20 +605,24 @@ def selectStudyFoot(FilePath):
         print('Study foot: %s (from StudyFoot.npy)' % Foot)
         return(Foot)
 
-    # Imported here rather than at the top of the module: IMUFunctions is
-    # imported by scripts that may run without a display, and a missing tk
-    # should not stop them loading.
-    import tkinter as tk
-    from tkinter import messagebox
+    # askDataCheck rather than messagebox.askyesno. askyesno returns False
+    # when its window is destroyed as well as when No is pressed, and the
+    # answer here is saved immediately and never asked again - so an
+    # interrupted question used to fix the study foot as Right, silently
+    # and permanently. See the askDataCheck docstring.
+    isLeft = askDataCheck('Which foot was the IMU worn on for this study?'
+                          '\n\nYes  =  LEFT foot'
+                          '\nNo   =  RIGHT foot',
+                          title='Study foot')
 
-    root = tk.Tk()
-    root.withdraw()
-    root.attributes('-topmost', True)
-    isLeft = messagebox.askyesno('Study foot',
-                                 'Which foot was the IMU worn on for this study?'
-                                 '\n\nYes  =  LEFT foot'
-                                 '\nNo   =  RIGHT foot')
-    root.destroy()
+    # No default is safe. The foot sets the sign of the inversion/eversion
+    # gyroscope, so a wrong answer does not fail loudly, it just mirrors a
+    # channel for every trial in the study
+    if isLeft is None:
+        raise RuntimeError('The study foot was not chosen, so nothing has '
+                           'been saved. Run again and answer the question: '
+                           'it sets the sign of the inversion/eversion '
+                           'gyroscope for every trial and must not be guessed.')
 
     if isLeft == True:
         Foot = 'Left'
@@ -304,6 +809,184 @@ def align_fuse_extract_IMU(LGdat, HGdat):
 
     return [LGtime,acc,gyr]
 
+def plotContactWindow(t, accMag, HS, MS, nUsed = 21, padStrides = 1.5):
+    """
+    Draw the contacts feeding a windowed calculation, zoomed to that window.
+
+    Only the first nUsed contacts of a section reach a calculation that runs
+    over a fixed number of strides. On a trail recording that is twenty
+    strides out of four hundred: about ten seconds at the start of a section
+    that can run for ten minutes. Drawing the whole section leaves the part
+    being judged a few pixels wide, and the axes scaled by impact spikes far
+    outside it, so the check cannot be made.
+
+    The view is therefore cut to the window itself with a stride or so of
+    context on each side. Contacts beyond the window are still drawn where
+    they fall inside the view, faintly: they are what the window ends against,
+    but a ragged detection later in the section does not affect the result and
+    is not a reason to reject the trial.
+
+    Draws into the current axes, so the caller owns the figure and any
+    subplot layout.
+
+    Parameters
+    ----------
+    t : numpy array
+        time (sec), same length as accMag
+    accMag : numpy array
+        acceleration magnitude, or any signal the contacts sit on
+    HS : numpy array
+        every contact index the detector found, in order
+    MS : numpy array
+        every mid-stance index
+    nUsed : int
+        how many contacts the calculation consumes. The default 21 is the 20
+        strides the sample entropy scripts use
+    padStrides : float
+        context to keep either side of the window, in strides
+
+    Returns
+    -------
+    countNote : str
+        A short description of what was found, for the caller's title. It
+        says so plainly when there are too few contacts to fill the window
+
+    """
+    usedHS = HS[:nUsed]
+    spareHS = HS[nUsed:]
+
+    if len(usedHS) > 0:
+        lastUsed = usedHS[-1]
+        usedMS = MS[MS <= lastUsed]
+    else:
+        lastUsed = 0
+        usedMS = MS[:0]
+
+    # The pad is measured in strides rather than seconds or samples, so it
+    # does not need to know the collection rate or the athlete's cadence
+    if len(usedHS) > 1:
+        strideSamples = int(np.median(np.diff(usedHS)))
+    else:
+        strideSamples = int(len(t)/20)
+
+    padSamples = int(padStrides*strideSamples)
+
+    if len(usedHS) > 0:
+        viewStart = max(usedHS[0] - padSamples, 0)
+        viewEnd = min(lastUsed + padSamples, len(t)-1)
+    else:
+        viewStart = 0
+        viewEnd = len(t)-1
+
+    inView = (spareHS >= viewStart)*(spareHS <= viewEnd)
+    shownHS = spareHS[inView]
+
+    plt.plot(t[viewStart:viewEnd+1], accMag[viewStart:viewEnd+1],
+             color = '0.8', label = 'acceleration magnitude')
+    plt.plot(t[shownHS], accMag[shownHS], 'x', color = '0.6',
+             label = 'contacts not used')
+    plt.plot(t[usedHS], accMag[usedHS], 'bs', markersize = 4,
+             label = 'contacts used')
+    plt.plot(t[usedMS], accMag[usedMS], 'rx', label = 'mid-stance')
+
+    if len(HS) >= nUsed:
+        plt.axvspan(t[usedHS[0]], t[lastUsed], color = 'C2', alpha = 0.12)
+        windowSec = t[lastUsed] - t[usedHS[0]]
+        countNote = (str(len(HS)) + ' contacts, window ' +
+                     str(round(windowSec,1)) + ' s')
+    elif len(HS) == 0:
+        countNote = 'NO contacts found'
+    else:
+        countNote = ('ONLY ' + str(len(HS)) + ' contacts, ' +
+                     str(nUsed) + ' are needed')
+
+    plt.xlim(t[viewStart], t[viewEnd])
+
+    return(countNote)
+
+def estIMU_FC_MS_running(acc, gyr, t, HS_thresh):
+    """
+    Detect foot contact and mid-stance from a foot-mounted IMU, RUNNING.
+
+    The suffix is load-bearing, exactly as it is on estIMU_FC_MS_walking.
+    These are two different detectors for two different gaits and neither has
+    been validated on the other's data. This one finds contact from a jerk
+    threshold the caller supplies and then takes the minimum of the fore-aft
+    acceleration nearby; the walking one adds a swing confirmation, a gyro
+    integral confirmation and a minimum gap, all tuned on treadmill walking.
+    Do not repoint a running script at the walking detector, or the reverse,
+    without validating it on that data first.
+
+    This was called estIMU_HS_MS and lived as a local copy in each script
+    that used it. Those copies had drifted: Validation_Trail/trailrun had
+    HS_thresh hard-coded to 5e8 rather than taking it as an argument, and
+    Performance_trailrun carries a different and more developed detector that
+    is deliberately NOT folded in here - it low-pass filters the acceleration,
+    refines contact on the vertical axis rather than the fore-aft one, and
+    requires a downward pre-contact velocity. Folding that in would change
+    every other script's detections, so it needs validating on its own.
+
+    Parameters
+    ----------
+    acc : numpy array (Nx3)
+        X,Y,Z acceleration from the IMU
+    gyr : numpy array (Nx3)
+        X,Y,Z gyroscope from the IMU
+    t : numpy array (Nx1)
+        time (sec)
+    HS_thresh : float
+        Squared-jerk threshold a candidate contact must exceed. There is no
+        default on purpose: it is collection-specific, and a silent default
+        is how a threshold tuned on one study ends up running on another
+
+    Returns
+    -------
+    HS : numpy array
+        Foot contact indices
+    MS : numpy array
+        Mid-stance indices
+
+    Notes
+    -----
+    The search windows below are in SAMPLES, not seconds: a 200 sample
+    half-window and a 500 sample refractory gap after each contact. At the
+    ~1125 Hz these sensors usually run that is about 0.18 s and 0.44 s, but
+    a file recorded at another rate silently changes what they mean, and
+    files at double rate do occur. Measure the rate before trusting these on
+    a new collection.
+
+    """
+    HS_sig = (np.gradient(np.linalg.norm(acc,axis=1),t))**2
+    gyr_energy = (np.linalg.norm(gyr,axis=1))**2
+
+    # Create a midstance detection signal. Copied rather than aliased: the
+    # line below writes into this array, and without the copy it would also
+    # overwrite gyr_energy, which is a trap for anyone who later reads it
+    MS_sig = gyr_energy.copy()
+
+    # Only want values above 2g as they will be excluded, may need to reduce
+    # this threshold
+    idx = np.linalg.norm(acc,axis = 1) > 2.5*9.81
+    MS_sig[idx] = 1e6
+
+    window = 200
+    jj = 200
+    HS = []
+
+    while jj < len(HS_sig)-1000:
+        if HS_sig[jj] > HS_thresh:
+            # Find the maximum
+            HS_idx = np.argmin(acc[jj-window:jj+window,0])
+            HS.append(jj-window+HS_idx)
+            jj = jj+500
+        jj = jj+1
+
+    # Compute the mid-stance indicies
+    MS = np.array([(np.argmin(MS_sig[HS[jj]+10:HS[jj]+int((HS[jj+1]-HS[jj])*0.2)])+HS[jj]+10)  for jj in range(len(HS)-1)])
+    HS = np.array(HS[:-1])
+
+    return([HS, MS])
+
 def estIMU_FC_MS_walking(acc, gyr, t,
               jerk_thresh=1e5,
               pre_swing_win=0.35,
@@ -384,10 +1067,50 @@ def estIMU_FC_MS_walking(acc, gyr, t,
         window overlaps the next stride at very fast cadences.
     post_gyro_int_thresh : float, optional
         Maximum integrated gyro norm (degrees = total angular displacement)
-        in post_gyro_int_win to confirm stance. Default 50 deg. Derived from
-        manual labelling of true vs spurious contacts across slopes −15° to
-        +15° and speeds 0.6–1.6 m/s; good contacts accumulated < 35°,
-        spurious contacts accumulated > 43°, giving a clean separation.
+        in post_gyro_int_win to confirm stance. **Default 50 deg. This
+        number depends on the protocol - set it per study, do not assume
+        the default suits yours. Two collections have been measured against
+        insoles and they disagree.**
+
+        The original 50 deg came from manual labelling on a TREADMILL across
+        slopes −15° to +15° and speeds 0.6–1.6 m/s, where good contacts
+        accumulated < 35° and spurious ones > 43° — a clean separation. That
+        separation does not survive a real trail descent: a foot still
+        rotating when the window opens integrates past 50°, and a genuine
+        contact is discarded.
+
+        TrekInField, 2026, trekking boots on sustained trail descents:
+        90° beat 50° on 7 subjects × 2 feet against XSENSOR insoles,
+        improving downhill wide recall on 13 of 14 feet (mean +2.5 pp) with
+        precision flat (+0.06 pp) and uphill flat (+0.14 pp). All four of
+        the originally validated subjects improved, so on that protocol 50°
+        was discarding real contacts for everybody. See the TrekInField
+        ProjectReferenceDocument §6.5.
+
+        WorkwearInternalPanelsI, 2025, work boots on the trail course:
+        90° was clearly WORSE. Over 27 trials and 9 subjects against the
+        insoles, recall fell 7.5 pp (72.8 to 65.3) and precision fell
+        11.7 pp (76.2 to 64.5); recall dropped on 19 of 27 trials and
+        precision on all 9 subjects. The damage was largest on the trials
+        where 50° was already working best - of the 9 trials with 50°
+        precision at or above 85%, raising the gate cost 10.4 pp of recall
+        and 12.6 pp of precision - so it is not an artefact of trials the
+        detector was failing anyway.
+
+        Read the two together: the gate decides how much the foot may still
+        be rotating and still count as landed, so it tracks how much real
+        rotation the terrain produces. A sustained descent needs the wider
+        gate; a flatter mixed course does not, and there the width only
+        admits noise. Set it from evidence for the collection in hand.
+
+        Do not raise it above about 120° under any protocol. Uphill
+        precision degrades there, and by 160° downhill collapses.
+
+        Note the gate is not purely additive, because min_gap imposes a
+        refractory period: admitting an earlier candidate can suppress the
+        one after it. On the 2025 Danner walking collection, raising 50 to
+        90 admitted 94 new contacts and dropped 51 old ones, for a net 43.
+
         **Tuning knob** — increase if contacts are missed at higher speeds.
     az_peak_win : float, optional
         Half-width (s) of the window around the confirmed candidate within
@@ -681,3 +1404,220 @@ def computeRunSpeedIMU(acc, gyr, HS, MS, GS, t):
         run_speed.append(np.linalg.norm(IMU_SL)/(time_stride[-1]-time_stride[0]))
 
     return run_speed
+
+
+#______________________________________________________________________________
+# Processing-decision helpers.
+# Note: these three functions are kept byte-identical to the copies in the
+# other BOA-PFL repos:
+#     XSENSOR/XSENSORFunctions.py
+#     TreadmillCodeBOA/Python/TreadmillFunctions.py
+#     OvergroundLabCode/Python/OvergroundFunctions.py
+# There is no shared package across these repos, so if you change one,
+# change the others in the same commit. Verified identical 2026-12-09:
+# loadProcessingDecisions 2544 chars, saveProcessingDecision 1831,
+# askDataCheck 2581.
+
+
+def loadProcessingDecisions(fPath, scriptName):
+    """
+    Load the data-quality decisions recorded by previous runs of this script.
+
+    Decisions live in 0_ProcessingDecisions_<scriptName>.csv beside the data.
+    The name carries the script because one data folder is often read by
+    several scripts, and they do not judge the same thing - a trial that is
+    unusable for one analysis can be perfectly good for another. A shared file
+    would let one script's rejection silently govern the rest.
+
+    The file is append-only: correcting a decision means adding a later row for
+    the same file rather than editing the original, so the record of what was
+    judged and when is preserved. The most recent row for a file is the one
+    that counts.
+
+    Reading these back is what stops a trial being judged a second time. A file
+    already marked good is processed without the dialog box appearing again.
+
+    Rejected files are left where they are. Nothing is moved out of the folder,
+    so a rejected trial can still be opened and looked at; it is this record,
+    not the folder, that decides what gets processed.
+
+    Parameters
+    ----------
+    fPath : str
+        Path to the folder holding the data and the decision file
+    scriptName : str
+        Short name of the calling script, set as a constant at the top of it
+
+    Returns
+    -------
+    decisions : dict
+        File name -> 'good' or 'bad'. Empty if nothing has been decided yet.
+
+    """
+    decisionFile = fPath + '0_ProcessingDecisions_' + scriptName + '.csv'
+    if os.path.exists(decisionFile) == False:
+        return {}
+
+    dat = pd.read_csv(decisionFile)
+
+    # The latest row for a file wins. Sort on the parsed timestamp, not on the
+    # raw text: opening this file in Excel to correct a decision rewrites every
+    # timestamp into the local format, and sorting those as text puts 9:52
+    # after 10:15 because the hour has no leading zero. A row whose timestamp
+    # will not parse at all is taken as the newest, since that is almost always
+    # someone having typed a correction in by hand.
+    stamps = pd.to_datetime(dat['Timestamp'], errors='coerce', format='mixed')
+    dat['SortStamp'] = stamps
+    dat_sorted = dat.sort_values('SortStamp', kind='stable', na_position='last')
+    latest = dat_sorted.drop_duplicates(subset='FileName', keep='last')
+
+    # Preallocate
+    decisions = {}
+    for ii in range(len(latest)):
+        fName = latest['FileName'].iloc[ii]
+        decisions[fName] = latest['Decision'].iloc[ii]
+
+    return decisions
+
+def saveProcessingDecision(fPath, scriptName, fName, decision, Subject='', Config='', reason=''):
+    """
+    Append one data-quality decision to this script's decision file.
+
+    Call this inside the processing loop, immediately after the decision is
+    made, so that a run which fails part way through still keeps every decision
+    taken up to that point.
+
+    Note: this appends on purpose, and is the one place in these scripts where
+    appending is correct. The file is a decision history that must never be
+    overwritten. Data outputs are a different matter - those are written fresh
+    each run, because appending to them produces duplicate rows.
+
+    Parameters
+    ----------
+    fPath : str
+        Path to the folder holding the data
+    scriptName : str
+        Short name of the calling script, matching loadProcessingDecisions
+    fName : str
+        Name of the file the decision applies to. For IMU trials this is the
+        low-g file, since that is what the processing loops index through.
+    decision : str
+        'good' or 'bad'
+    Subject : str
+        Subject name, for reading the file by eye
+    Config : str
+        Configuration, for reading the file by eye
+    reason : str
+        Free text. Worth filling in when a trial is rejected.
+
+    Returns
+    -------
+    None
+
+    """
+    decisionFile = fPath + '0_ProcessingDecisions_' + scriptName + '.csv'
+    stamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+
+    row = pd.DataFrame({'Timestamp':[stamp], 'FileName':[fName],
+                        'Subject':[Subject], 'Config':[Config],
+                        'Decision':[decision], 'Reason':[reason]})
+
+    # Only write the header when the file is being created
+    writeHeader = os.path.exists(decisionFile) == False
+    row.to_csv(decisionFile, mode='a', header=writeHeader, index=False)
+
+
+def askDataCheck(question='Is data clean?', title='Data check'):
+    """
+    Ask whether a trial's data is clean, telling a real answer apart from an
+    interrupted one.
+
+    messagebox.askyesno cannot do this. It returns False both when the
+    reviewer presses No and when the dialog is destroyed without being
+    answered - restarting the kernel part way through a data check, for
+    instance - so an interruption was recorded as a rejection and the trial
+    stayed excluded on every later run. askyesnocancel is no help: it returns
+    False on destroy as well, not None (measured 2026-12-09).
+
+    So the dialog is built here rather than taken from messagebox. The result
+    is set only inside a button callback, which means anything else that ends
+    the dialog - the window's X, a kernel restart, the process dying - leaves
+    it unset, and the caller is told that nothing was decided.
+
+    Parameters
+    ----------
+    question : str
+        The question to put to the reviewer.
+        Ex: 'Is data clean?'
+    title : str
+        Title for the dialog window.
+        Ex: 'Data check'
+
+    Returns
+    -------
+    answer : bool or None
+        True if the reviewer accepted the trial, False if they rejected it,
+        None if the question was never answered. NEVER record a decision when
+        it is None. Tests of the form `answer == True` and `answer == False`
+        are both False for None, so an unanswered trial falls through to the
+        next run untouched.
+
+    """
+    # Imported here rather than at the top of the module: these function
+    # files are imported by scripts that may run without a display, and a
+    # missing tk should not stop them loading.
+    import tkinter as tk
+
+    # The answer lives in a container rather than a plain name so the button
+    # callbacks can set it. Its ABSENCE is the signal that nothing was
+    # decided, which is why nothing pre-seeds it with a default
+    holder = {}
+
+    root = tk.Tk()
+    root.title(title)
+    root.resizable(False, False)
+    root.attributes('-topmost', True)
+
+    def pressedYes():
+        """Yes: the reviewer accepts the trial."""
+        holder['answer'] = True
+        root.quit()
+
+    def pressedNo():
+        """No: the reviewer rejects the trial."""
+        holder['answer'] = False
+        root.quit()
+
+    # Closing the window is deliberately NOT an answer. This handler leaves
+    # holder alone, so the caller gets None and records nothing
+    root.protocol('WM_DELETE_WINDOW', root.quit)
+
+    prompt = tk.Label(root, text=question, padx=30, pady=20)
+    prompt.pack()
+
+    buttonRow = tk.Frame(root)
+    buttonRow.pack(pady=(0, 15))
+
+    yesButton = tk.Button(buttonRow, text='Yes', width=10, command=pressedYes)
+    yesButton.pack(side='left', padx=10)
+
+    noButton = tk.Button(buttonRow, text='No', width=10, command=pressedNo)
+    noButton.pack(side='left', padx=10)
+
+    root.lift()
+    root.mainloop()
+
+    # mainloop has returned, either from a button or because the window went
+    # away. quit only leaves the loop, so the window is destroyed here. It may
+    # already be gone, which is not an error worth stopping the run for
+    try:
+        root.destroy()
+    except Exception:
+        pass
+
+    answer = holder.get('answer', None)
+
+    if answer is None:
+        print('Data check was not answered - no decision recorded')
+
+    return answer

@@ -398,6 +398,16 @@ gyr_cut = 30
 # Index through the Low-G Files
 for ii in range(0,len(Lentries)):
     print(Lentries[ii])
+    # Clear the previous trial's cyclic detections. They are assigned
+    # inside conditionals, so a trial that skips a detection would keep
+    # the last trial's events and be processed against them silently.
+    iHS = []
+    iMS = []
+    iGS = []
+    iHS_t = []
+    iMS_t = []
+    appTO = []
+
     # Check to see if both the low-g and high-g trials are available
     hg_yes = 0
     hg_trial = np.nan
